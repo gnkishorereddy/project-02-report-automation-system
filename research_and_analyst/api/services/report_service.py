@@ -135,6 +135,7 @@ def request_revision(db: Session, run: ResearchRun, feedback: str):
         raise ResearchConflict(
             "A finished report is required before requesting revisions."
         )
+    run.stage = "revise_report"
     return add_job(db, run, "revise", {"feedback": redact(feedback)})
 
 
@@ -150,6 +151,8 @@ def retry_research(db: Session, run: ResearchRun):
         raise ResearchConflict("No failed job is available.")
     job.status, job.attempts, job.updated_at = "pending", 0, datetime.now(UTC)
     run.status, run.error = "pending", None
+    if job.action == "revise":
+        run.stage = "revise_report"
     return job
 
 

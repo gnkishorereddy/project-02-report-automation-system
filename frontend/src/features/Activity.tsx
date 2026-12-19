@@ -23,6 +23,7 @@ export function Activity({ run, active }: { run: Run; active: boolean }) {
       <ol className="timeline">{[...events].reverse().map((event, index) => <li key={event.id} className={index === 0 && active ? "current-event" : ""}>
         <div className="spread"><strong>{stageName(event.stage)}{event.analyst ? " · " + event.analyst : ""}</strong><time dateTime={event.at}>{new Date(event.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time></div>
         {event.round && <small>Round {event.round}{event.sources === undefined || event.sources === null ? "" : " · " + event.sources + " sources"}</small>}
+        {event.evidence_batches !== undefined && event.evidence_batches !== null && <small>{event.evidence_batches} evidence {event.evidence_batches === 1 ? "batch" : "batches"} processed</small>}
         {!!event.queries?.length && <details><summary>Search queries ({event.queries.length})</summary><ul>{event.queries.map((query, position) => <li key={position}>{query}</li>)}</ul></details>}
       </li>)}</ol>
     </section>

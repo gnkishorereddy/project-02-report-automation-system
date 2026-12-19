@@ -27,7 +27,7 @@ from research_and_analyst.utils.model_loader import ModelLoader
 def test_model_profile_validation():
     with pytest.raises(ValidationError, match="Unknown model profiles"):
         ModelCatalog.model_validate({"llm": {}, "agent_models": {"planner": "unknown"}})
-    loader = ModelLoader(Settings(openai_api_key="test"))
+    loader = ModelLoader(Settings(llm_provider="openai", openai_api_key="test"))
     model = loader.load_llm(structured=True)
     assert model is loader.load_llm()
     assert model.model_name == loader.catalog.llm["openai"].model_name

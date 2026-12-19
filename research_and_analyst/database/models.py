@@ -56,6 +56,7 @@ class ResearchRun(Base):
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     topic: Mapped[str] = mapped_column(String(300))
+    title: Mapped[str | None] = mapped_column(String(300))
     status: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

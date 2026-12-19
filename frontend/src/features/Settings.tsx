@@ -13,6 +13,7 @@ export function Settings({ models = false }: { models?: boolean }) {
   const account = useQuery({ queryKey: accountKey, queryFn: () => api<{ username: string }>("/auth/me") });
   const limits = config.data?.modes[draft.mode];
   const profiles = config.data?.profiles ?? [];
+  const defaultProfile = profiles.find((profile) => profile.id === config.data?.default_profile);
   function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const { theme, mode, profile, iterations, tokens, cost, seconds, instructions } = draft;
@@ -33,7 +34,7 @@ export function Settings({ models = false }: { models?: boolean }) {
       <section><h2>Research defaults</h2><div className="form-grid">
         <label>Research mode<select value={draft.mode} onChange={(event) => setDraft({ ...draft, mode: event.target.value as Mode, iterations: "", seconds: "", tokens: "", cost: "" })}>{modes.map((mode) => <option key={mode} value={mode}>{mode}</option>)}</select></label>
         <label>Model and provider<select value={draft.profile} onChange={(event) => setDraft({ ...draft, profile: event.target.value })}>
-          <option value="">Server default</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.provider} · {profile.model}</option>)}</select></label>
+          <option value="">Server default{defaultProfile ? ` · ${defaultProfile.provider.toUpperCase()} — ${defaultProfile.model}` : ""}</option>{profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.provider.toUpperCase()} — {profile.model}</option>)}</select></label>
         {number("iterations", "Max research rounds", 1, limits?.iterations)}
         {number("seconds", "Time budget (seconds)", 15, limits?.timeout_seconds)}
         {number("tokens", "Token budget", 4000, limits?.max_tokens)}

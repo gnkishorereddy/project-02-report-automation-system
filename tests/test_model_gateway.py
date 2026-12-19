@@ -3,9 +3,16 @@ from types import SimpleNamespace
 import pytest
 from test_research_graph import limits
 
-from research_and_analyst.agents.model_gateway import Budget, ModelGateway
+from research_and_analyst.agents.model_gateway import (
+    Budget,
+    ModelGateway,
+    RateWindow,
+    ResearchLimitError,
+    input_tokens,
+)
 from research_and_analyst.config.settings import ModelConfig
-from research_and_analyst.schemas.research import QuerySet
+from research_and_analyst.schemas.research import Findings, QuerySet
+from research_and_analyst.workflows.batching import token_batches
 
 
 def test_invalid_output_retries_on_explicit_fallback_and_records_usage():
@@ -62,3 +69,108 @@ def test_invalid_output_retries_on_explicit_fallback_and_records_usage():
     assert budget.usage["model_calls"] == 2
     assert budget.usage["unpriced_calls"] == 1
     assert budget.usage["cost_usd"] == pytest.approx(0.00004)
+
+
+def test_rate_limit_respects_retry_after(monkeypatch):
+    events = []
+
+    class RateLimit(Exception):
+        status_code = 429
+        response = SimpleNamespace(headers={"retry-after": "7"})
+
+    class Model:
+        def with_structured_output(self, schema, include_raw):
+            return self
+
+        def invoke(self, messages, config):
+            events.append("call")
+            if events == ["call"]:
+                raise RateLimit()
+            return {
+                "raw": SimpleNamespace(
+                    usage_metadata={
+                        "input_tokens": 20,
+                        "output_tokens": 10,
+                        "total_tokens": 30,
+                    }
+                ),
+                "parsed": QuerySet(queries=["Transit network"]),
+                "parsing_error": None,
+            }
+
+    profile = ModelConfig(provider="groq", model_name="offline")
+    loader = SimpleNamespace(
+        catalog=SimpleNamespace(llm={"groq": profile}),
+        profile_for=lambda **kw: "groq",
+        load_llm=lambda **kw: Model(),
+    )
+    budget = Budget(limits())
+    monkeypatch.setattr(
+        budget, "wait_for_rate_limit", lambda seconds: events.append(seconds)
+    )
+    result = ModelGateway(loader).ask("queries", QuerySet, {"topic": "transit"}, budget)
+    assert result.queries == ["Transit network"]
+    assert events == ["call", 7, "call"]
+    assert budget.usage["tokens"] == 30
+
+
+def test_rate_limit_wait_respects_research_time_budget():
+    budget = Budget(limits())
+    with pytest.raises(ResearchLimitError, match="remaining research time budget"):
+        budget.wait_for_rate_limit(budget.limits.timeout_seconds + 1)
+
+
+def test_batches_fit_the_configured_model_request_limit():
+    passages = [
+        {"id": str(i), "source_id": "source", "text": "x" * 500} for i in range(4)
+    ]
+
+    def payload(group):
+        return {"analyst": "Transport analyst", "passages": group}
+
+    capacity = input_tokens("analyst", Findings, payload(passages[:2])) + 256
+    profile = ModelConfig(
+        provider="groq",
+        model_name="offline",
+        context_window=16000,
+        max_output_tokens=256,
+        tokens_per_minute=capacity,
+    )
+    loader = SimpleNamespace(
+        catalog=SimpleNamespace(llm={"groq": profile}), profile_for=lambda **kw: "groq"
+    )
+    gateway = ModelGateway(loader)
+    groups = list(
+        token_batches(
+            passages,
+            lambda group: gateway.fits_payload("analyst", Findings, payload(group)),
+        )
+    )
+    assert [len(group) for group in groups] == [2, 2]
+    assert [passage for group in groups for passage in group] == passages
+    assert not gateway.fits_payload("analyst", Findings, payload(passages))
+
+
+def test_rolling_minute_token_window_waits_for_capacity(monkeypatch):
+    from research_and_analyst.agents import model_gateway
+
+    clock = [100.0]
+    monkeypatch.setattr(model_gateway, "monotonic", lambda: clock[0])
+    window = RateWindow()
+    window.calls.append([100.0, 6000])
+    profile = ModelConfig(
+        provider="groq",
+        model_name="offline",
+        tokens_per_minute=8000,
+        requests_per_minute=10,
+    )
+    waits = []
+
+    def wait(seconds):
+        waits.append(seconds)
+        clock[0] += seconds
+
+    budget = SimpleNamespace(wait_for_rate_limit=wait)
+    window.wait_for_capacity(profile, 3000, budget)
+    assert waits == [60.0]
+    assert not window.calls

@@ -5,6 +5,9 @@ llm:
     temperature: 0
     max_output_tokens: 2048
     context_window: 16000
+    # Conservative rate limits for a free-tier account; configure for your quota.
+    tokens_per_minute: 8000
+    requests_per_minute: 10
 
   google:
     provider: "google"

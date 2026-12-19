@@ -1,0 +1,29 @@
+from collections.abc import Callable
+from typing import TypeVar
+
+from research_and_analyst.agents.model_gateway import ResearchLimitError
+
+T = TypeVar("T")
+
+
+def token_batches(
+    items: list[T], fits: Callable[[list[T]], bool], *, maximum: int | None = None
+) -> list[list[T]]:
+    """Keep ordered items in batches that fit the complete model request."""
+    batch: list[T] = []
+    batches: list[list[T]] = []
+    for item in items:
+        candidate = [*batch, item]
+        if (maximum is None or len(candidate) <= maximum) and fits(candidate):
+            batch = candidate
+            continue
+        if batch:
+            batches.append(batch)
+        batch = [item]
+        if not fits(batch):
+            raise ResearchLimitError(
+                "A single research item exceeds the model request token limit"
+            )
+    if batch:
+        batches.append(batch)
+    return batches

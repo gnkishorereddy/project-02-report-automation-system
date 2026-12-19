@@ -90,7 +90,7 @@ button, input, select, textarea { min-height:36px; }
 .spinner { animation:spin 1s linear infinite; }
 @keyframes spin { to { transform:rotate(360deg); } }
 
-.shell { min-height:100vh; display:grid; grid-template-columns:232px minmax(0,1fr); }
+.shell { --sidebar-size:var(--sidebar-width,232px); min-height:100vh; display:grid; grid-template-columns:var(--sidebar-size) minmax(0,1fr); }
 .sidebar { background:var(--sidebar); border-right:1px solid var(--border); display:flex; flex-direction:column; gap:1.1rem; padding:1.1rem .86rem; height:100dvh; position:sticky; top:0; overflow:auto; }
 .brand { display:flex; align-items:center; gap:.68rem; font-size:1rem; color:var(--ink); font-weight:650; line-height:1.23; min-height:44px; text-decoration:none; }
 .brand strong { font-weight:740; }
@@ -105,6 +105,11 @@ button, input, select, textarea { min-height:36px; }
 .recent-nav { border-top:1px solid var(--border); padding-top:.9rem; min-height:0; }
 .recent-nav h2 { font-size:.81rem; color:var(--muted); padding:0 .6rem .35rem; }
 .recent-nav a { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:.86rem; }
+.recent-nav-row { display:flex; align-items:center; gap:.15rem; min-width:0; }
+.recent-nav-row a { flex:1; min-width:0; }
+.recent-nav-row .icon-button { width:28px; min-height:28px; flex:none; padding:0; }
+.sidebar-resize { position:fixed; top:0; bottom:0; left:calc(var(--sidebar-size) - 4px); width:8px; z-index:13; cursor:col-resize; touch-action:none; }
+.sidebar-resize:hover,.sidebar-resize:focus-visible { background:var(--accent); opacity:.65; outline:none; }
 .recent-nav p { color:var(--muted); margin:0 .6rem; font-size:.82rem; }
 .side-account { margin-top:auto; display:flex; align-items:center; gap:.65rem; border-top:1px solid var(--border); padding-top:.8rem; }
 .side-account > span { overflow:hidden; text-overflow:ellipsis; font-size:.87rem; font-weight:650; }
@@ -221,6 +226,10 @@ summary svg { display:inline-block; vertical-align:middle; margin-right:.3rem; }
 .analyst summary .status { float:right; margin-left:.25rem; }
 .indeterminate { border-radius:5px; overflow:hidden; height:5px; background:var(--subtle); margin:.75rem 0; }
 .indeterminate span { display:block; width:28%; height:100%; background:var(--accent); }
+.revision-status > div { width:100%; gap:.35rem; }
+.revision-status .indeterminate { margin:.3rem 0; }
+.revision-progress { animation:revision-progress 1.6s linear infinite; }
+@keyframes revision-progress { from { transform:translateX(-100%); } to { transform:translateX(360%); } }
 .timeline { margin:.75rem 0 0 .35rem; padding:0 0 0 1rem; border-left:1px solid var(--border); list-style:none; max-height:525px; overflow:auto; }
 .timeline > li { position:relative; padding:.55rem .25rem .7rem 0; }
 .timeline > li::before { content:""; position:absolute; top:1rem; left:-1.29rem; width:.55rem; height:.55rem; background:var(--border); border-radius:50%; }
@@ -261,7 +270,7 @@ summary svg { display:inline-block; vertical-align:middle; margin-right:.3rem; }
 
 @media(max-width:1120px) { .session-layout.with-context { grid-template-columns:minmax(0,1fr) 200px; } .document-layout { grid-template-columns:minmax(0,1fr); } .report-toc { position:static; } }
 @media(max-width:920px) {
-  .shell:not(.sidebar-closed) { grid-template-columns:195px minmax(0,1fr); }
+  .shell:not(.sidebar-closed) { --sidebar-size:min(var(--sidebar-width,232px),42vw); }
   .overview-grid,.composer-layout,.session-layout.with-context { grid-template-columns:minmax(0,1fr); }
   .session-context { position:static; grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
@@ -271,6 +280,8 @@ summary svg { display:inline-block; vertical-align:middle; margin-right:.3rem; }
   .sidebar-closed .sidebar { display:none; }
   .mobile-scrim { display:block; position:fixed; z-index:20; inset:0; background:#141b3677; }
   .topbar { height:54px; }
+  .sign-out-button span { display:none; }
+  .sign-out-button { padding-inline:.55rem; }
   .breadcrumbs a,.breadcrumbs > svg { display:none; }
   .auth-grid { grid-template-columns:1fr; }
   .auth-identity { padding:1.2rem; gap:1rem; }

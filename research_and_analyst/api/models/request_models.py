@@ -36,6 +36,10 @@ class RevisionRequest(BaseModel):
     feedback: ShortText
 
 
+class ResearchTitleRequest(BaseModel):
+    title: ShortText
+
+
 class ProjectRequest(BaseModel):
     name: str = Field(min_length=1, max_length=150)
 
@@ -44,6 +48,7 @@ class RunView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
     topic: str
+    title: str | None = None
     mode: Mode
     status: str
     stage: str | None

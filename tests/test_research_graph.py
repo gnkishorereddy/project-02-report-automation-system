@@ -19,6 +19,9 @@ class ResearchModel:
         self.poor_readability = poor_readability
         self.calls = []
 
+    def fits_payload(self, role, schema, payload):
+        return True
+
     def ask(self, role, schema, payload, budget):
         self.calls.append((role, payload))
         if role == "planner":
@@ -173,6 +176,62 @@ def test_parallel_research_refines_queries_and_grounded_reports():
     assert "fabricated" not in result["final_report"]
     assert "https://transport.gov/" in result["final_report"]
     assert result["evaluation"]["needs_review"] is False
+
+
+def test_small_context_batches_preserve_claims_and_cross_publisher_citations():
+    class BatchModel(ResearchModel):
+        def fits_payload(self, role, schema, payload):
+            if role in {"analyst", "fact_check"}:
+                return len(payload["passages"]) <= 1
+            if role in {"critic", "writer"}:
+                return len(payload["claims"]) <= 1
+            return True
+
+        def ask(self, role, schema, payload, budget):
+            assert self.fits_payload(role, schema, payload)
+            if role == "analyst":
+                self.calls.append((role, payload))
+                passage = payload["passages"][0]
+                statement = (
+                    "The city operates buses."
+                    if "buses" in passage["text"]
+                    else "The city operates trams."
+                )
+                return schema.model_validate(
+                    {
+                        "claims": [
+                            {
+                                "statement": statement,
+                                "evidence_ids": [passage["id"], "fabricated"],
+                            }
+                        ],
+                        "open_questions": [],
+                    }
+                )
+            return super().ask(role, schema, payload, budget)
+
+    class TwoSourceSearch(OfflineSearch):
+        def search(self, query, max_results=4):
+            publisher = "transport.gov" if query.startswith("West") else "transport.org"
+            return [
+                make_source(
+                    f"https://{publisher}/{vehicle}",
+                    "Public timetable",
+                    f"{query}: The city operates {vehicle}. This transport service operates daily.",
+                ).model_dump()
+                for vehicle in ("buses", "trams")
+            ]
+
+    model = BatchModel()
+    _, _, _, result = invoke(model=model, search=TwoSourceSearch())
+    assert len(result["claims"]) == 2
+    assert all(review["status"] == "supported" for review in result["reviews"])
+    assert all(len(review["supporting_ids"]) == 2 for review in result["reviews"])
+    assert "The city operates buses." in result["final_report"]
+    assert "The city operates trams." in result["final_report"]
+    assert "fabricated" not in result["final_report"]
+    assert sum(role == "analyst" for role, _ in model.calls) == 4
+    assert sum(role == "writer" for role, _ in model.calls) == 2
 
 
 def test_approval_resume_applies_feedback_after_rebuilding_runtime():

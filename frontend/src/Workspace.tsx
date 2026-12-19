@@ -12,7 +12,8 @@ import { Evidence } from "./features/Evidence";
 import { cost, date } from "./features/History";
 import { useRunStream } from "./features/stream";
 import { usePreferences } from "./stores/preferences";
-import { modalStatuses, type Run } from "./types";
+import { modalStatuses, researchTitle, type Run } from "./types";
+import { ResearchActions } from "./components/ResearchActions";
 
 const Reports = lazy(() => import("./features/Reports").then((module) => ({ default: module.Reports })));
 const Evaluation = lazy(() => import("./features/Metrics").then((module) => ({ default: module.Evaluation })));
@@ -36,9 +37,10 @@ export function Workspace() {
   const setContext = usePreferences((state) => state.set);
   const action = useMutation({
     mutationFn: ({ path, body }: { path: string; body?: unknown }) => post<Run>("/research/" + runId + path, body),
-    onSuccess: (data) => {
+    onSuccess: (data, request) => {
       cache.setQueryData(runKey(runId), data); void cache.invalidateQueries({ queryKey: runsKey });
       setCancel(false); setReject(null);
+      if (request.path === "/revisions") toast.success("Revision requested");
     }, onError: (error) => toast.error(error.message),
   });
   const run = query.data;
@@ -47,8 +49,9 @@ export function Workspace() {
   if (query.isError && !run) return <ErrorState message={query.error.message} retry={() => void query.refetch()} />;
   if (!run) return <ErrorState message="This research session is unavailable." />;
   return <>
-    <PageHeading eyebrow="Research session" title={run.topic} description={stageName(run.stage)}
+    <PageHeading eyebrow="Research session" title={researchTitle(run)} description={run.title ? run.topic + " · " + stageName(run.stage) : stageName(run.stage)}
       actions={<div className="actions">
+        <ResearchActions run={run} labeled />
         <IconButton label={context ? "Collapse research context" : "Expand research context"} onClick={() => setContext({ context: !context })}>{context ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}</IconButton>
         {modalStatuses.has(run.status) && <Button variant="outline" disabled={action.isPending} onClick={() => setCancel(true)}><CircleStop size={16} />Cancel</Button>}
         {run.status === "failed" && <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate({ path: "/retry" })}><RotateCcw size={16} />Retry</Button>}
@@ -69,7 +72,7 @@ export function Workspace() {
           <Activity run={run} active={active} />
         </Tabs.Content>
         <Tabs.Content value="sources"><Evidence run={run} selected={selected} /></Tabs.Content>
-        <Tabs.Content value="report"><Suspense fallback={<Skeleton />}><Reports run={run} busy={action.isPending} onEvidence={evidence} revise={(feedback) => action.mutate({ path: "/revisions", body: { feedback } })} /></Suspense></Tabs.Content>
+        <Tabs.Content value="report"><Suspense fallback={<Skeleton />}><Reports key={run.id} run={run} busy={action.isPending && action.variables?.path === "/revisions"} revisionError={action.variables?.path === "/revisions" ? action.error?.message : undefined} onEvidence={evidence} revise={(feedback) => action.mutate({ path: "/revisions", body: { feedback } })} /></Suspense></Tabs.Content>
         <Tabs.Content value="evaluation"><Suspense fallback={<Skeleton />}><Evaluation run={run} onEvidence={evidence} /></Suspense></Tabs.Content>
         <Tabs.Content value="usage"><Suspense fallback={<Skeleton />}><Usage run={run} /></Suspense></Tabs.Content>
       </Tabs.Root>

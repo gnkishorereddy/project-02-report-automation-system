@@ -20,6 +20,8 @@ class ModelConfig(BaseModel):
     temperature: float = Field(default=0, ge=0, le=1)
     context_window: int = Field(default=8192, ge=1024)
     max_output_tokens: int = Field(default=2048, ge=128)
+    tokens_per_minute: int | None = Field(default=None, ge=256)
+    requests_per_minute: int | None = Field(default=None, ge=1)
     timeout_seconds: float = Field(default=30, gt=0, le=300)
     structured_output: bool = True
     tool_calling: bool = True
@@ -29,9 +31,15 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_window(self):
-        if self.max_output_tokens >= self.context_window:
-            raise ValueError("max_output_tokens must be smaller than context_window")
+        if self.max_output_tokens >= self.request_token_limit:
+            raise ValueError(
+                "max_output_tokens must be smaller than the request token limit"
+            )
         return self
+
+    @property
+    def request_token_limit(self) -> int:
+        return min(self.context_window, self.tokens_per_minute or self.context_window)
 
 
 class ModelCatalog(BaseModel):

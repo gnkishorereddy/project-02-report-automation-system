@@ -11,13 +11,17 @@ from research_and_analyst.research.quality import (
 from research_and_analyst.schemas.research import (
     AnalystTeam,
     Approval,
+    ClaimReview,
+    ClaimStatus,
     FactCheck,
     ReportOutline,
     ReportReview,
+    ReportSection,
     ResearchCritique,
     ResearchPlan,
 )
 from research_and_analyst.workflows.analyst_subgraph import build_analyst_graph
+from research_and_analyst.workflows.batching import token_batches
 from research_and_analyst.workflows.state import ResearchContext, ResearchState
 
 
@@ -147,6 +151,7 @@ def dispatch(state: ResearchState):
             "research_analyst",
             {
                 "assignment": assignment,
+                "branch_mode": state["mode"],
                 "focus_questions": focus,
                 "prior_claims": [
                     item["statement"] for item in state.get("claims", [])[:4]
@@ -216,22 +221,53 @@ def critique(state: ResearchState, runtime: Runtime[ResearchContext]):
             possible_contradictions=[],
         )
     else:
-        result = ctx.model.ask(
-            "critic",
-            ResearchCritique,
+        claims = [
             {
+                "id": item["id"],
+                "statement": item["statement"][:300],
+                "evidence_count": len(item["evidence_ids"]),
+            }
+            for item in state["claims"]
+        ]
+
+        def payload(group):
+            return {
                 "objective": state["plan"]["objective"],
                 "questions": state["plan"]["questions"],
-                "claims": [
-                    {
-                        "id": item["id"],
-                        "statement": item["statement"][:300],
-                        "evidence_count": len(item["evidence_ids"]),
-                    }
-                    for item in state["claims"]
-                ],
-            },
-            ctx.budget,
+                "claims": group,
+            }
+
+        # Preserve a global view when compact claim previews fit one request.
+        for length in (150, 75):
+            if ctx.model.fits_payload("critic", ResearchCritique, payload(claims)):
+                break
+            claims = [
+                item | {"statement": item["statement"][:length]} for item in claims
+            ]
+        reviews = [
+            ctx.model.ask("critic", ResearchCritique, payload(group), ctx.budget)
+            for group in token_batches(
+                claims,
+                lambda group: ctx.model.fits_payload(
+                    "critic", ResearchCritique, payload(group)
+                ),
+            )
+        ]
+        # Preserve possible gaps conservatively when several batches are needed.
+        missing = list(
+            dict.fromkeys(
+                question for review in reviews for question in review.missing_questions
+            )
+        )[:6]
+        result = ResearchCritique(
+            missing_questions=missing,
+            possible_contradictions=list(
+                dict.fromkeys(
+                    item
+                    for review in reviews
+                    for item in review.possible_contradictions
+                )
+            )[:6],
         )
     return {"critique": result.model_dump(), "usage": ctx.budget.snapshot()}
 
@@ -252,31 +288,114 @@ def fact_check(state: ResearchState, runtime: Runtime[ResearchContext]):
     passages = {item["id"]: item for item in state["passages"]}
     adjudications = []
     claims = state["claims"]
-    for offset in range(0, len(claims), 2):
-        group = claims[offset : offset + 2]
-        evidence = {
-            key: passages[key] for claim in group for key in claim["evidence_ids"][:4]
-        }
-        reviewed = ctx.model.ask(
-            "fact_check",
-            FactCheck,
+
+    def evidence_for(group):
+        return list(
             {
-                "claims": group,
-                "passages": list(evidence.values()),
-            },
-            ctx.budget,
+                key: passages[key]
+                for claim in group
+                for key in claim["evidence_ids"][:4]
+            }.values()
         )
-        # Validate each batch against the evidence that was shown to the verifier.
+
+    def payload(group):
+        return {"claims": group, "passages": evidence_for(group)}
+
+    def fits(group):
+        return ctx.model.fits_payload("fact_check", FactCheck, payload(group))
+
+    regular = []
+    oversized = []
+    for claim in claims:
+        (regular if fits([claim]) else oversized).append(claim)
+
+    for group in token_batches(regular, fits, maximum=2):
+        evidence = evidence_for(group)
+        reviewed = ctx.model.ask("fact_check", FactCheck, payload(group), ctx.budget)
         adjudications.extend(
             validate_reviews(
                 group,
                 reviewed.reviews,
-                list(evidence.values()),
+                evidence,
                 state["sources"],
                 cross_verify=state["mode"] != "quick",
             )
         )
-    return {"reviews": adjudications, "usage": ctx.budget.snapshot()}
+
+    for claim in oversized:
+        evidence = evidence_for([claim])
+        partial_reviews = []
+
+        def partial_payload(group, claim=claim):
+            return {
+                "claims": [claim | {"evidence_ids": [p["id"] for p in group]}],
+                "passages": group,
+            }
+
+        for group in token_batches(
+            evidence,
+            lambda group: ctx.model.fits_payload(
+                "fact_check", FactCheck, partial_payload(group)
+            ),
+        ):
+            reviewed = ctx.model.ask(
+                "fact_check", FactCheck, partial_payload(group), ctx.budget
+            )
+            partial_reviews.extend(
+                validate_reviews(
+                    [claim],
+                    reviewed.reviews,
+                    group,
+                    state["sources"],
+                    cross_verify=False,
+                )
+            )
+        supporting = list(
+            dict.fromkeys(
+                key for review in partial_reviews for key in review["supporting_ids"]
+            )
+        )[:8]
+        conflicting = list(
+            dict.fromkeys(
+                key for review in partial_reviews for key in review["conflicting_ids"]
+            )
+        )[:8]
+        statuses = {review["status"] for review in partial_reviews}
+        if conflicting:
+            status = ClaimStatus.CONTRADICTED
+        elif supporting and ClaimStatus.SUPPORTED in statuses:
+            status = ClaimStatus.SUPPORTED
+        elif supporting:
+            status = ClaimStatus.PARTIAL
+        elif statuses == {ClaimStatus.UNSUPPORTED}:
+            status = ClaimStatus.UNSUPPORTED
+        else:
+            status = ClaimStatus.INSUFFICIENT
+        combined = ClaimReview(
+            claim_id=claim["id"],
+            status=status,
+            supporting_ids=supporting,
+            conflicting_ids=conflicting,
+            explanation=" ".join(review["explanation"] for review in partial_reviews)[
+                :1400
+            ]
+            or "No evidence assessment was returned.",
+        )
+        adjudications.extend(
+            validate_reviews(
+                [claim],
+                [combined],
+                evidence,
+                state["sources"],
+                cross_verify=state["mode"] != "quick",
+            )
+        )
+
+    by_claim = {review["claim_id"]: review for review in adjudications}
+    return {
+        "reviews": [by_claim[claim["id"]] for claim in claims],
+        "usage": ctx.budget.snapshot(),
+    }
 
 
 def findings_approval(state: ResearchState, runtime: Runtime[ResearchContext]):
@@ -319,22 +438,48 @@ def write_report(state: ResearchState, runtime: Runtime[ResearchContext]):
     supported = {
         row["claim_id"] for row in state["reviews"] if row["status"] == "supported"
     }
+    claims = [
+        {"id": row["id"], "statement": row["statement"][:350]}
+        for row in state["claims"]
+        if row["id"] in supported
+    ]
+
+    def payload(group):
+        return {
+            "objective": state["plan"]["objective"],
+            "claims": group,
+            "revision_feedback": state.get("revision_feedback", ""),
+        }
+
+    title = state["topic"]
+    sections = {}
+    for group in token_batches(
+        claims,
+        lambda group: ctx.model.fits_payload("writer", ReportOutline, payload(group)),
+    ):
+        fragment = ctx.model.ask("writer", ReportOutline, payload(group), ctx.budget)
+        if not sections:
+            title = fragment.title
+        allowed = {claim["id"] for claim in group}
+        for section in fragment.sections:
+            key = section.title.casefold().strip()
+            existing = sections.setdefault(
+                key, {"title": section.title, "claim_ids": []}
+            )
+            existing["claim_ids"] = list(
+                dict.fromkeys(
+                    existing["claim_ids"]
+                    + [cid for cid in section.claim_ids if cid in allowed]
+                )
+            )[:20]
+    combined_sections = [
+        ReportSection.model_validate(section)
+        for section in sections.values()
+        if section["claim_ids"]
+    ][:10]
     outline = (
-        ctx.model.ask(
-            "writer",
-            ReportOutline,
-            {
-                "objective": state["plan"]["objective"],
-                "claims": [
-                    {"id": row["id"], "statement": row["statement"][:350]}
-                    for row in state["claims"]
-                    if row["id"] in supported
-                ],
-                "revision_feedback": state.get("revision_feedback", ""),
-            },
-            ctx.budget,
-        )
-        if supported
+        ReportOutline(title=title, sections=combined_sections)
+        if combined_sections
         else None
     )
     return {
@@ -361,15 +506,20 @@ def evaluate(state: ResearchState, runtime: Runtime[ResearchContext]):
         issues.append("The research contains unresolved contradictions.")
     judge_issues = []
     if state["claims"]:
+        excerpt = state["final_report"][:4500]
+        payload = {
+            "objective": state["plan"]["objective"],
+            "report_excerpt": excerpt,
+            "coverage": coverage,
+            "open_questions": state["critique"]["missing_questions"],
+        }
+        while excerpt and not ctx.model.fits_payload("reviewer", ReportReview, payload):
+            excerpt = excerpt[: len(excerpt) // 2]
+            payload["report_excerpt"] = excerpt
         judge = ctx.model.ask(
             "reviewer",
             ReportReview,
-            {
-                "objective": state["plan"]["objective"],
-                "report_excerpt": state["final_report"][:4500],
-                "coverage": coverage,
-                "open_questions": state["critique"]["missing_questions"],
-            },
+            payload,
             ctx.budget,
         )
         evaluation.update(judge.model_dump(exclude={"issues"}))
@@ -391,9 +541,18 @@ def revision_route(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def revise_report(state: ResearchState):
+    feedback = "\n".join(
+        filter(
+            None,
+            [
+                state.get("revision_feedback", ""),
+                " ".join(state["evaluation"]["issues"]),
+            ],
+        )
+    )
     return {
         "revision": state.get("revision", 0) + 1,
-        "revision_feedback": " ".join(state["evaluation"]["issues"])[:1400],
+        "revision_feedback": feedback[:1400],
     }
 
 

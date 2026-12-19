@@ -9,6 +9,7 @@ from sqlalchemy import select
 from research_and_analyst.agents.model_gateway import (
     Budget,
     ModelGateway,
+    ModelRateLimitError,
     ResearchLimitError,
 )
 from research_and_analyst.database.models import (
@@ -241,7 +242,7 @@ def execute_locked(
                 job.status, run.status = "failed", "failed"
                 run.error = (
                     str(exc)
-                    if isinstance(exc, ResearchLimitError)
+                    if isinstance(exc, (ResearchLimitError, ModelRateLimitError))
                     else "Research could not finish. Check provider configuration and try again."
                 )
             job.updated_at = datetime.now(UTC)
@@ -284,6 +285,9 @@ def record_progress(
                             "analyst": delta.get("activity", {}).get("role"),
                             "queries": delta.get("activity", {}).get("queries", []),
                             "sources": delta.get("activity", {}).get("sources"),
+                            "evidence_batches": delta.get("activity", {}).get(
+                                "evidence_batches"
+                            ),
                         }
                     ]
                 )[-200:]

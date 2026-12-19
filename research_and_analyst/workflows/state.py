@@ -26,6 +26,7 @@ class ResearchContext:
 
 
 class AnalystState(TypedDict, total=False):
+    branch_mode: str
     activity: dict
     assignment: dict
     focus_questions: list[str]

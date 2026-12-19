@@ -9,7 +9,7 @@ import { z } from "zod";
 import { api, configKey, post, projectKey, runKey, runsKey } from "../api";
 import { Button, ErrorState, PageHeading, Status } from "../components/ui";
 import { usePreferences } from "../stores/preferences";
-import { modes, type Configuration, type Mode, type Project, type Run } from "../types";
+import { modes, researchTitle, type Configuration, type Mode, type Project, type Run } from "../types";
 
 export const prompts = [
   "Compare congestion pricing outcomes in major cities",
@@ -24,7 +24,7 @@ const modeDetails = {
 const schema = z.object({
   topic: z.string().trim().min(1, "Enter a research question.").max(300),
   instructions: z.string().max(2000), mode: z.enum(["quick", "standard", "deep"]),
-  provider: z.string(), model_profile: z.string(), project_id: z.string(),
+  model_profile: z.string(), project_id: z.string(),
   analysts: z.string(), iterations: z.string(), timeout_seconds: z.string(), max_tokens: z.string(), max_cost_usd: z.string(), source_preferences: z.string().max(500),
 });
 type Draft = z.infer<typeof schema>;
@@ -43,15 +43,16 @@ export function Composer() {
   const projects = useQuery({ queryKey: projectKey, queryFn: () => api<Project[]>("/projects?limit=100") });
   const recent = useQuery({ queryKey: [...runsKey, "recent"], queryFn: () => api<Run[]>("/research?limit=5") });
   const form = useForm<Draft>({ resolver: zodResolver(schema), defaultValues: {
-    topic: params.get("topic")?.slice(0, 300) ?? "", instructions: preferences.instructions, mode: preferences.mode, provider: "", model_profile: preferences.profile,
+    topic: params.get("topic")?.slice(0, 300) ?? "", instructions: preferences.instructions, mode: preferences.mode, model_profile: preferences.profile,
     project_id: params.get("project") ?? "", analysts: "", iterations: String(preferences.iterations), timeout_seconds: String(preferences.seconds),
     max_tokens: String(preferences.tokens), max_cost_usd: String(preferences.cost), source_preferences: "",
   } });
   const selected = form.watch("mode");
-  const provider = form.watch("provider");
   const limits = config.data?.modes[selected];
   const rounds = optionalNumber(form.watch("iterations")) ?? limits?.iterations;
   const profiles = config.data?.profiles ?? [];
+  const defaultProfile = profiles.find((profile) => profile.id === config.data?.default_profile);
+  const selectedProfile = profiles.find((profile) => profile.id === form.watch("model_profile")) ?? defaultProfile;
   const create = useMutation({ mutationFn: (draft: Draft) => {
     const numericOptions = Object.fromEntries(numeric.map((key) => [key, optionalNumber(draft[key])]));
     return post<Run>("/research", { topic: draft.topic, instructions: draft.instructions, mode: draft.mode,
@@ -75,15 +76,16 @@ export function Composer() {
               <input type="radio" value={mode} {...form.register("mode")} /><Icon size={17} /><span><strong>{title}</strong><small>{detail}</small></span>
             </label>; })}</div>
           </fieldset>
+          <label>Model and provider<select {...form.register("model_profile")} disabled={config.isPending || config.isError}>
+            <option value="">Server default{defaultProfile ? ` · ${defaultProfile.provider.toUpperCase()} — ${defaultProfile.model}` : ""}</option>
+            {profiles.map((profile) => <option value={profile.id} key={profile.id}>{profile.provider.toUpperCase()} — {profile.model}</option>)}
+          </select></label>
+          {selectedProfile?.request_token_limit && <small className="muted">Automatic batches up to {selectedProfile.request_token_limit.toLocaleString()} request tokens · {selectedProfile.max_output_tokens?.toLocaleString()} output tokens reserved{selectedProfile.tokens_per_minute ? ` · ${selectedProfile.tokens_per_minute.toLocaleString()} tokens/min` : ""}{selectedProfile.requests_per_minute ? ` · ${selectedProfile.requests_per_minute} requests/min` : ""}</small>}
+          {config.isError && <ErrorState message={config.error.message} retry={() => void config.refetch()} />}
           <button type="button" className="settings-disclosure" aria-expanded={advanced} aria-controls="advanced" onClick={() => showAdvanced(!advanced)}><SlidersHorizontal size={16} /> Advanced configuration <ChevronDown size={16} /></button>
           {advanced && <div id="advanced" className="advanced">
             <label>Additional instructions<textarea rows={3} {...form.register("instructions")} /></label>
             <div className="form-grid">
-              <label>Provider<select {...form.register("provider", { onChange: (event) => {
-                const matches = profiles.filter((item) => item.provider === event.target.value);
-                form.setValue("model_profile", matches[0]?.id ?? "");
-              } })}><option value="">All configured providers</option>{[...new Set(profiles.map((item) => item.provider))].map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
-              <label>Model<select {...form.register("model_profile")}><option value="">Default · {config.data?.default_profile ?? "Configured"}</option>{profiles.filter((profile) => !provider || profile.provider === provider).map((profile) => <option value={profile.id} key={profile.id}>{profile.model}</option>)}</select></label>
               <label>Analysts<input type="number" min="1" max="6" placeholder={String(limits?.analysts ?? "")} {...form.register("analysts")} /></label>
               <label>Max research rounds<input type="number" min="1" max={limits?.iterations ?? 4} placeholder={String(limits?.iterations ?? "")} {...form.register("iterations")} /></label>
               <label>Time budget (seconds)<input type="number" min="15" max={limits?.timeout_seconds ?? 3600} placeholder={String(limits?.timeout_seconds ?? "")} {...form.register("timeout_seconds")} /></label>
@@ -96,13 +98,13 @@ export function Composer() {
           </div>}
           {create.error && <ErrorState message={create.error.message} />}
           <div className="composer-footer"><span>{limits ? <>{rounds} research {rounds === 1 ? "round" : "rounds"} max · {limits.tool_calls} search calls max</> : "Mode limits load from your workspace"}</span>
-            <Button type="submit" disabled={create.isPending}>{create.isPending ? "Starting…" : "Start research"}<ArrowRight size={16} /></Button></div>
+            <Button type="submit" disabled={create.isPending || config.isPending || config.isError}>{create.isPending ? "Starting…" : "Start research"}<ArrowRight size={16} /></Button></div>
         </form>
         <section className="suggestions"><h2>Suggested questions</h2><div>{prompts.map((prompt) => <Button variant="outline" key={prompt} onClick={() => { form.setValue("topic", prompt, { shouldValidate: true }); form.setFocus("topic"); }}>{prompt}<ArrowRight size={14} /></Button>)}</div></section>
       </div>
       <aside className="composer-aside"><section className="panel"><div className="spread"><h2>Recent sessions</h2><Link to="/history">View all</Link></div>
         {recent.isSuccess && !recent.data.length && <p>Research sessions will appear here once you start one.</p>}
-        {recent.data?.map((run) => <Link className="recent-row" key={run.id} to={"/research/" + run.id}><span>{run.topic}</span><Status value={run.status} /></Link>)}
+        {recent.data?.map((run) => <Link className="recent-row" key={run.id} to={"/research/" + run.id}><span>{researchTitle(run)}</span><Status value={run.status} /></Link>)}
       </section>
       <section className="panel"><div className="spread"><h2>Projects</h2><Button variant="ghost" onClick={() => setCreating(!creating)}>New project</Button></div>
         {creating && <form className="inline-form" onSubmit={(event) => { event.preventDefault(); if (newProject.trim()) addProject.mutate(); }}><label>Project name<input required maxLength={150} value={newProject} onChange={(event) => setNewProject(event.target.value)} /></label><Button type="submit" disabled={addProject.isPending}>Create project</Button></form>}

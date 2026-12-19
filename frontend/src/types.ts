@@ -19,21 +19,22 @@ export type Usage = {
 };
 export type Limits = { analysts: number; iterations: number; timeout_seconds: number; max_tokens: number; max_cost_usd?: number | null;
   tool_calls: number; interview_turns: number; require_approval: boolean; review_findings: boolean; minimum_coverage: number };
-export type Activity = { id: string; stage: string; at: string; round?: number; analyst?: string; queries?: string[]; sources?: number };
+export type Activity = { id: string; stage: string; at: string; round?: number; analyst?: string; queries?: string[]; sources?: number; evidence_batches?: number };
 export type Run = {
-  id: string; topic: string; mode: Mode; status: Status; stage: string | null; error: string | null; approval: Approval | null;
+  id: string; topic: string; title?: string | null; mode: Mode; status: Status; stage: string | null; error: string | null; approval: Approval | null;
   progress: { iteration?: number; source_count?: number; events?: Activity[]; team?: Analyst[];
     analysts?: { role: string; status: string; sources: number; iteration: number; source_ids?: string[] }[] } | null;
   evaluation: Evaluation | null; usage: Usage | null; project_id: string | null; created_at: string; updated_at: string;
   limits: Limits | null; model_profile: string | null; report_count: number; report_available?: boolean | null;
 };
-export type Version = { id: string; version: number; evaluation: Evaluation; created_at: string };
+export const researchTitle = (run: Run) => run.title ?? run.topic;
+export type Version = { id: string; version: number; evaluation: Evaluation; created_at: string; revision_instructions?: string | null };
 export type Source = {
   source: { id: string; url: string; title: string; publisher: string; retrieved_at: string; published_at: string | null; author: string | null; source_type: string; credibility_indicators?: string[] };
   passages: { id: string; text: string }[];
 };
 export type Findings = { claims: Claim[]; reviews: Review[]; critique: { missing_questions?: string[]; possible_contradictions?: string[] } };
-export type Configuration = { default_profile: string; profiles: { id: string; provider: string; model: string }[]; modes: Record<Mode, Limits> };
+export type Configuration = { default_profile: string; profiles: { id: string; provider: string; model: string; context_window?: number; max_output_tokens?: number; request_token_limit?: number; tokens_per_minute?: number | null; requests_per_minute?: number | null }[]; modes: Record<Mode, Limits> };
 export type Project = { id: string; name: string };
 export const activeStatuses = new Set<Status>(["pending", "queued", "running"]);
 export const modalStatuses = new Set<Status>(["pending", "queued", "running", "awaiting_feedback"]);

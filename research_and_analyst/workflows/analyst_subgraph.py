@@ -10,6 +10,7 @@ from research_and_analyst.research.evidence import (
     select_passages,
 )
 from research_and_analyst.schemas.research import Findings, QuerySet
+from research_and_analyst.workflows.batching import token_batches
 from research_and_analyst.workflows.state import AnalystState, ResearchContext
 
 
@@ -51,37 +52,61 @@ def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
             )
         finally:
             ctx.budget.record_tool(monotonic() - start, success)
-    passages = select_passages(
-        sources, " ".join(assignment["questions"] + state["focus_questions"])
+    mode = state.get("branch_mode", "standard")
+    selected = select_passages(
+        sources,
+        " ".join(assignment["questions"] + state["focus_questions"]),
+        maximum=20 if mode == "deep" else 10,
+        characters={"quick": 3200, "standard": 6500, "deep": 13000}[mode],
     )
-    if passages:
-        findings = ctx.model.ask(
-            "analyst",
-            Findings,
-            {"analyst": assignment, "passages": passages},
-            ctx.budget,
-        )
-    else:
-        findings = Findings(claims=[], open_questions=assignment["questions"])
-    available = {p["id"] for p in passages}
-    validated = []
-    for claim in findings.claims:
-        references = sorted(available.intersection(claim.evidence_ids))
-        if references:
-            validated.append(claim.model_copy(update={"evidence_ids": references}))
+    passages = {p["id"]: p for p in state.get("branch_passages", [])}
+    new_passages = [p for p in selected if p["id"] not in passages]
+    claims = {
+        " ".join(claim["statement"].casefold().split()): claim.copy()
+        for claim in prior.get("claims", [])
+    }
+    open_questions = []
+    batch_count = 0
+
+    def payload(group):
+        return {"analyst": assignment, "passages": group}
+
+    for batch in token_batches(
+        new_passages,
+        lambda group: ctx.model.fits_payload("analyst", Findings, payload(group)),
+    ):
+        findings = ctx.model.ask("analyst", Findings, payload(batch), ctx.budget)
+        batch_count += 1
+        available = {p["id"] for p in batch}
+        for claim in findings.claims:
+            references = sorted(available.intersection(claim.evidence_ids))
+            if references:
+                key = " ".join(claim.statement.casefold().split())
+                current = claims.setdefault(
+                    key, {"statement": claim.statement, "evidence_ids": []}
+                )
+                current["evidence_ids"] = list(
+                    dict.fromkeys(current["evidence_ids"] + references)
+                )[:8]
+        passages.update({p["id"]: p for p in batch})
+        open_questions.extend(findings.open_questions)
+    if not batch_count:
+        open_questions = prior.get("open_questions", assignment["questions"])
     return {
         "turn": turn,
         "activity": {
             "role": assignment["role"],
             "queries": attempted[len(state.get("queries", [])) :],
             "sources": len(sources),
+            "evidence_batches": batch_count,
         },
         "queries": attempted,
         "branch_sources": sources,
-        "branch_passages": passages,
-        "branch_findings": Findings(
-            claims=validated, open_questions=findings.open_questions
-        ).model_dump(),
+        "branch_passages": list(passages.values()),
+        "branch_findings": {
+            "claims": list(claims.values()),
+            "open_questions": list(dict.fromkeys(open_questions))[:6],
+        },
     }
 
 

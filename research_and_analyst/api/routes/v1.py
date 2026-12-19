@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import anyio
 from fastapi import APIRouter, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from research_and_analyst.api.dependencies import Database, get_owned_run, queue_job
@@ -16,6 +16,7 @@ from research_and_analyst.api.models.request_models import (
     Credentials,
     ProjectRequest,
     ResearchRequest,
+    ResearchTitleRequest,
     RevisionRequest,
     RunView,
 )
@@ -41,6 +42,7 @@ from research_and_analyst.database.models import (
     EvidenceRecord,
     LoginSession,
     ReportVersion,
+    ResearchJob,
     ResearchProject,
     ResearchRun,
     User,
@@ -123,7 +125,16 @@ def configuration(request: Request, user: ApiUser):
     loader = ModelLoader(settings)
     return {
         "profiles": [
-            {"id": name, "provider": model.provider, "model": model.model_name}
+            {
+                "id": name,
+                "provider": model.provider,
+                "model": model.model_name,
+                "context_window": model.context_window,
+                "max_output_tokens": model.max_output_tokens,
+                "request_token_limit": model.request_token_limit,
+                "tokens_per_minute": model.tokens_per_minute,
+                "requests_per_minute": model.requests_per_minute,
+            }
             for name, model in loader.catalog.llm.items()
             if model.structured_output
         ],
@@ -203,7 +214,10 @@ def research_history(
         query = query.where(ResearchRun.project_id == str(project_id))
     if search.strip():
         query = query.where(
-            ResearchRun.topic.icontains(search.strip(), autoescape=True)
+            or_(
+                ResearchRun.topic.icontains(search.strip(), autoescape=True),
+                ResearchRun.title.icontains(search.strip(), autoescape=True),
+            )
         )
     if mode:
         query = query.where(ResearchRun.mode == mode.value)
@@ -238,6 +252,16 @@ def research_history(
 @router.get("/research/{run_id}", response_model=RunView)
 def research_status(db: Database, user: ApiUser, run_id: UUID):
     return get_owned_run(db, user.id, run_id)
+
+
+@router.patch("/research/{run_id}", response_model=RunView)
+def rename_research(
+    db: Database, user: ApiUser, run_id: UUID, body: ResearchTitleRequest
+):
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    run.title = body.title
+    db.commit()
+    return run
 
 
 @router.delete("/research/{run_id}", status_code=204)
@@ -350,14 +374,24 @@ def upload_source(
 @router.get("/research/{run_id}/reports")
 def report_versions(db: Database, user: ApiUser, run_id: UUID):
     run = get_owned_run(db, user.id, run_id)
+    versions = list_versions(db, run.id)
+    jobs = {
+        job.id: job
+        for job in db.scalars(
+            select(ResearchJob).where(ResearchJob.id.in_([row.id for row in versions]))
+        )
+    }
     return [
         {
             "id": row.id,
             "version": row.version,
             "evaluation": row.evaluation,
             "created_at": row.created_at,
+            "revision_instructions": jobs[row.id].payload.get("feedback")
+            if row.id in jobs and jobs[row.id].action == "revise"
+            else None,
         }
-        for row in list_versions(db, run.id)
+        for row in versions
     ]
 
 

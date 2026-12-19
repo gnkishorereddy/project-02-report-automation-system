@@ -5,7 +5,7 @@ from pathlib import Path
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from passlib.context import CryptContext
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker
 
@@ -37,7 +37,16 @@ def session_factory(url: URL) -> sessionmaker:
 
 def initialize_database(settings: Settings):
     sessions = session_factory(settings.sqlite_url())
-    Base.metadata.create_all(sessions.kw["bind"])
+    with sessions.kw["bind"].begin() as connection:
+        Base.metadata.create_all(connection)
+        # Existing SQLite databases predate editable research titles.
+        if "title" not in {
+            column["name"]
+            for column in inspect(connection).get_columns("research_runs")
+        }:
+            connection.exec_driver_sql(
+                "ALTER TABLE research_runs ADD COLUMN title VARCHAR(300)"
+            )
     return sessions
 
 

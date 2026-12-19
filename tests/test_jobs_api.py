@@ -56,6 +56,27 @@ def test_api_jwt_refresh_and_research_ownership():
         assert not run["report_available"]
         assert other.get(f"/api/v1/research/{run['id']}").status_code == 404
         assert other.get(f"/api/v1/research/{run['id']}/sources").status_code == 404
+        assert (
+            other.patch(
+                f"/api/v1/research/{run['id']}", json={"title": "Denied"}
+            ).status_code
+            == 404
+        )
+        renamed_run = owner.patch(
+            f"/api/v1/research/{run['id']}", json={"title": "City transport review"}
+        ).json()
+        assert renamed_run["title"] == "City transport review"
+        assert renamed_run["topic"] == "Transit"
+        assert (
+            owner.get("/api/v1/research?search=city%20transport").json()[0]["id"]
+            == run["id"]
+        )
+        assert (
+            owner.patch(
+                f"/api/v1/research/{run['id']}", json={"title": "  "}
+            ).status_code
+            == 422
+        )
         renamed = owner.patch(
             f"/api/v1/projects/{project['id']}", json={"name": "Renamed study"}
         )
@@ -98,6 +119,25 @@ def test_api_jwt_refresh_and_research_ownership():
         assert owner.post("/api/v1/auth/logout").status_code == 204
         assert owner.get("/api/v1/research").status_code == 401
     engine.dispose()
+
+
+def test_existing_sqlite_database_can_add_research_titles(tmp_path):
+    settings = Settings(data_dir=tmp_path)
+    sessions = initialize_database(settings)
+    with sessions.kw["bind"].begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE research_runs DROP COLUMN title")
+        connection.exec_driver_sql(
+            "INSERT INTO users (id, username, password) VALUES (1, 'legacy', 'unused')"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO research_runs (id, user_id, topic, status) VALUES ('legacy-run', 1, 'Original question', 'completed')"
+        )
+    reopened = initialize_database(settings)
+    with reopened() as db:
+        run = db.get(ResearchRun, "legacy-run")
+        assert run.topic == "Original question"
+        assert run.title is None
+    reopened.kw["bind"].dispose()
 
 
 def test_job_interrupt_resume_duplicate_delivery_and_versions_on_sqlite(tmp_path):
@@ -187,12 +227,12 @@ def test_job_interrupt_resume_duplicate_delivery_and_versions_on_sqlite(tmp_path
         assert len(versions) == 1
         markdown = client.get(path + "/reports/" + versions[0]["id"] + "/md")
         assert "Only municipal bus service" in markdown.text
-        assert (
-            client.post(
-                path + "/revisions", json={"feedback": "Clarify transit comparisons"}
-            ).status_code
-            == 202
+        revision = client.post(
+            path + "/revisions", json={"feedback": "Clarify transit comparisons"}
         )
+        assert revision.status_code == 202
+        assert revision.json()["status"] == "pending"
+        assert revision.json()["stage"] == "revise_report"
         with sqlite_checkpointer(settings) as saver:
             execute_locked(
                 sessions,
@@ -203,7 +243,10 @@ def test_job_interrupt_resume_duplicate_delivery_and_versions_on_sqlite(tmp_path
                 search=OfflineSearch(),
             )
             saver.delete_thread(run_id)
-        assert len(client.get(path + "/reports").json()) == 2
+        versions = client.get(path + "/reports").json()
+        assert len(versions) == 2
+        assert versions[0]["revision_instructions"] == "Clarify transit comparisons"
+        assert versions[1]["revision_instructions"] is None
         with sessions() as db:
             assert db.get(ResearchRun, run_id).status == "completed"
             assert all(

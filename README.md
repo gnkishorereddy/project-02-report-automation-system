@@ -48,9 +48,13 @@ uv run --no-project uvicorn research_and_analyst.api.main:app --reload
 
 SQLAlchemy creates missing tables in `data/research.db`. LangGraph stores checkpoints in `data/checkpoints.db`; reports use `generated_report/` by default. Change `DATA_DIR` and `REPORT_DIR` to configure storage. Future schema changes require explicit updates.
 
+Use the **Manage research** menu on a session or the three-dot menu beside a research title to rename it or remove a finished session from the workspace. Renaming preserves its original question; removal hides its reports and evidence from the workspace. Drag the right edge of the left sidebar to adjust its width. The width is saved in the browser; double-click the divider to reset it.
+
 ## Model providers
 
 Set `LLM_PROVIDER` to a profile in [configuration.yaml](research_and_analyst/config/configuration.yaml). OpenAI, Gemini and Groq have default profiles. Azure OpenAI, Anthropic and Bedrock can be configured as additional profiles. Per-agent overrides, research limits, optional fallbacks and model pricing are configured in the same file.
+
+Each model profile declares a context window and maximum output tokens. The gateway estimates the complete request size, reserves output capacity, and batches evidence, claim verification and report outlines to fit the selected profile. Verified claim IDs and citations are merged into one report. Optional `tokens_per_minute` and `requests_per_minute` settings pace calls within a rolling minute; Groq ships with conservative example free-tier caps of 8,000 tokens and 10 requests per minute. Adjust them to match the account's actual quota. Estimates are conservative UTF-8 counts, reconciled with provider-reported usage after each call. A provider rate-limit response can still occur and is handled with its retry delay within the research time budget.
 
 ## Docker
 
@@ -90,4 +94,4 @@ The runtime measures citation coverage, supported claims, report quality, tokens
 
 ## Verification status
 
-25 backend tests passed, one opt-in live-provider test skipped. The React production build and Ruff checks passed. A fresh Docker image build and Azure deployment still require verification.
+31 backend tests passed, one opt-in live-provider test skipped. The React production build and Ruff checks passed. A fresh Docker image build and Azure deployment still require verification.
