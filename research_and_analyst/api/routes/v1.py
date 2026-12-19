@@ -1,0 +1,449 @@
+import json
+from datetime import UTC, datetime
+from hashlib import sha256
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+import anyio
+from fastapi import APIRouter, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+
+from research_and_analyst.api.dependencies import Database, get_owned_run, queue_job
+from research_and_analyst.api.models.request_models import (
+    AccountView,
+    Credentials,
+    ProjectRequest,
+    ResearchRequest,
+    RevisionRequest,
+    RunView,
+)
+from research_and_analyst.api.security import (
+    ACCESS,
+    REFRESH,
+    REFRESH_PATH,
+    ApiUser,
+    issue_tokens,
+    rate_limit,
+    refresh_session,
+)
+from research_and_analyst.api.services.report_service import (
+    cancel_research,
+    continue_research,
+    create_research,
+    list_versions,
+    request_revision,
+    retry_research,
+)
+from research_and_analyst.database.db_config import hash_password, verify_password
+from research_and_analyst.database.models import (
+    EvidenceRecord,
+    LoginSession,
+    ReportVersion,
+    ResearchProject,
+    ResearchRun,
+    User,
+)
+from research_and_analyst.database.repository import find_user, owned_run
+from research_and_analyst.reporting.storage import ReportStorage
+from research_and_analyst.research.evidence import digest, make_source, select_passages
+from research_and_analyst.research.parsers import MAX_BYTES, parse_document
+from research_and_analyst.schemas.research import Approval, Mode
+from research_and_analyst.utils.model_loader import ModelLoader
+from research_and_analyst.workflows.limits import get_limits
+
+router = APIRouter(prefix="/api/v1")
+PAGE = Annotated[int, Query(ge=0, le=10000)]
+SIZE = Annotated[int, Query(ge=1, le=100)]
+
+
+@router.post("/auth/register", response_model=AccountView, status_code=201)
+def register(
+    request: Request, response: Response, db: Database, credentials: Credentials
+):
+    rate_limit(request, "auth", request.app.state.settings.auth_rate_per_minute)
+    if len(credentials.password.encode()) > 72:
+        raise HTTPException(422, "Use at most 72 UTF-8 bytes in a password.")
+    user = User(
+        username=credentials.username, password=hash_password(credentials.password)
+    )
+    db.add(user)
+    try:
+        db.flush()
+        issue_tokens(request, response, db, user)
+        db.commit()
+    except IntegrityError as exc:
+        raise HTTPException(409, "Username already exists.") from exc
+    return AccountView(username=user.username)
+
+
+@router.post("/auth/login", response_model=AccountView)
+def login(request: Request, response: Response, db: Database, credentials: Credentials):
+    rate_limit(request, "auth", request.app.state.settings.auth_rate_per_minute)
+    user = find_user(db, credentials.username)
+    if not user or not verify_password(credentials.password, user.password):
+        raise HTTPException(401, "Invalid username or password.")
+    issue_tokens(request, response, db, user)
+    db.commit()
+    return AccountView(username=user.username)
+
+
+@router.post("/auth/refresh", response_model=AccountView)
+def refresh(request: Request, response: Response, db: Database):
+    rate_limit(request, "refresh", request.app.state.settings.auth_rate_per_minute)
+    return AccountView(username=refresh_session(request, response, db).username)
+
+
+@router.post("/auth/logout", status_code=204)
+def logout(request: Request, db: Database):
+    hashes = [
+        sha256(token.encode()).hexdigest()
+        for name in (REFRESH, "session_id")
+        if (token := request.cookies.get(name))
+    ]
+    if hashes:
+        db.execute(delete(LoginSession).where(LoginSession.token_hash.in_(hashes)))
+        db.commit()
+    response = Response(status_code=204)
+    response.delete_cookie(ACCESS)
+    response.delete_cookie(REFRESH, path=REFRESH_PATH)
+    response.delete_cookie("session_id")
+    return response
+
+
+@router.get("/auth/me", response_model=AccountView)
+def me(user: ApiUser):
+    return AccountView(username=user.username)
+
+
+@router.get("/config")
+def configuration(request: Request, user: ApiUser):
+    settings = request.app.state.settings
+    loader = ModelLoader(settings)
+    return {
+        "profiles": [
+            {"id": name, "provider": model.provider, "model": model.model_name}
+            for name, model in loader.catalog.llm.items()
+            if model.structured_output
+        ],
+        "default_profile": settings.llm_provider,
+        "modes": {mode.value: get_limits(settings, mode).model_dump() for mode in Mode},
+    }
+
+
+@router.get("/projects")
+def projects(db: Database, user: ApiUser, offset: PAGE = 0, limit: SIZE = 25):
+    rows = db.scalars(
+        select(ResearchProject)
+        .where(ResearchProject.user_id == user.id)
+        .order_by(ResearchProject.created_at.desc(), ResearchProject.id)
+        .offset(offset)
+        .limit(limit)
+    )
+    return [
+        {"id": row.id, "name": row.name, "created_at": row.created_at} for row in rows
+    ]
+
+
+@router.post("/projects", status_code=201)
+def new_project(db: Database, user: ApiUser, body: ProjectRequest):
+    if not (name := body.name.strip()):
+        raise HTTPException(422, "Project name is required.")
+    row = ResearchProject(id=str(uuid4()), user_id=user.id, name=name)
+    db.add(row)
+    db.commit()
+    return {"id": row.id, "name": row.name}
+
+
+@router.patch("/projects/{project_id}")
+def rename_project(project_id: UUID, db: Database, user: ApiUser, body: ProjectRequest):
+    row = db.get(ResearchProject, str(project_id), with_for_update=True)
+    if row is None or row.user_id != user.id:
+        raise HTTPException(404, "Project not found.")
+    if not (name := body.name.strip()):
+        raise HTTPException(422, "Project name is required.")
+    row.name = name
+    db.commit()
+    return {"id": row.id, "name": row.name}
+
+
+@router.post("/research", status_code=202, response_model=RunView)
+def start_research(
+    request: Request, db: Database, user: ApiUser, body: ResearchRequest
+):
+    rate_limit(request, "research", 10)
+    try:
+        run, job = create_research(db, request.app.state.settings, user.id, body)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    queue_job(request, db, job)
+    return run
+
+
+@router.get("/research", response_model=list[RunView])
+def research_history(
+    db: Database,
+    user: ApiUser,
+    offset: PAGE = 0,
+    limit: SIZE = 25,
+    project_id: UUID | None = None,
+    search: Annotated[str, Query(max_length=150)] = "",
+    mode: Mode | None = None,
+    status: Annotated[str, Query(max_length=32)] = "",
+    collection: Literal["all", "reports", "sources", "evaluations"] = "all",
+    sort: Literal["recent", "oldest", "updated"] = "recent",
+):
+    query = select(ResearchRun).where(
+        ResearchRun.user_id == user.id, ResearchRun.deleted_at.is_(None)
+    )
+    if project_id:
+        query = query.where(ResearchRun.project_id == str(project_id))
+    if search.strip():
+        query = query.where(
+            ResearchRun.topic.icontains(search.strip(), autoescape=True)
+        )
+    if mode:
+        query = query.where(ResearchRun.mode == mode.value)
+    if status:
+        query = query.where(ResearchRun.status == status)
+    if collection == "reports":
+        query = query.where(
+            select(ReportVersion.id)
+            .where(ReportVersion.run_id == ResearchRun.id)
+            .exists()
+        )
+    elif collection == "sources":
+        query = query.where(
+            select(EvidenceRecord.source_id)
+            .where(EvidenceRecord.run_id == ResearchRun.id)
+            .exists()
+        )
+    elif collection == "evaluations":
+        query = query.where(
+            ResearchRun.evaluation.is_not(None), ResearchRun.status == "completed"
+        )
+    ordering = {
+        "recent": ResearchRun.created_at.desc(),
+        "oldest": ResearchRun.created_at.asc(),
+        "updated": ResearchRun.updated_at.desc(),
+    }
+    return db.scalars(
+        query.order_by(ordering[sort], ResearchRun.id).offset(offset).limit(limit)
+    ).all()
+
+
+@router.get("/research/{run_id}", response_model=RunView)
+def research_status(db: Database, user: ApiUser, run_id: UUID):
+    return get_owned_run(db, user.id, run_id)
+
+
+@router.delete("/research/{run_id}", status_code=204)
+def remove_research(db: Database, user: ApiUser, run_id: UUID):
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    if run.status in {"pending", "queued", "running", "awaiting_feedback"}:
+        raise HTTPException(409, "Cancel the active session before removing it.")
+    run.deleted_at = datetime.now(UTC)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/research/{run_id}/feedback", status_code=202, response_model=RunView)
+def feedback(
+    request: Request, db: Database, user: ApiUser, run_id: UUID, approval: Approval
+):
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    queue_job(request, db, continue_research(db, run, approval))
+    return run
+
+
+@router.post("/research/{run_id}/cancel", response_model=RunView)
+def cancel(db: Database, user: ApiUser, run_id: UUID):
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    cancel_research(db, run)
+    db.commit()
+    return run
+
+
+@router.post("/research/{run_id}/retry", status_code=202, response_model=RunView)
+def retry(request: Request, db: Database, user: ApiUser, run_id: UUID):
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    queue_job(request, db, retry_research(db, run))
+    return run
+
+
+@router.post("/research/{run_id}/revisions", status_code=202, response_model=RunView)
+def revise(
+    request: Request, db: Database, user: ApiUser, run_id: UUID, body: RevisionRequest
+):
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    queue_job(request, db, request_revision(db, run, body.feedback))
+    return run
+
+
+@router.get("/research/{run_id}/sources")
+def evidence(
+    db: Database, user: ApiUser, run_id: UUID, offset: PAGE = 0, limit: SIZE = 25
+):
+    run = get_owned_run(db, user.id, run_id)
+    records = db.scalars(
+        select(EvidenceRecord)
+        .where(EvidenceRecord.run_id == run.id)
+        .order_by(EvidenceRecord.source_id)
+        .offset(offset)
+        .limit(limit)
+    )
+    return [{"source": row.source, "passages": row.passages} for row in records]
+
+
+@router.post("/research/{run_id}/sources/upload", status_code=201)
+def upload_source(
+    request: Request,
+    db: Database,
+    user: ApiUser,
+    run_id: UUID,
+    document: UploadFile,
+    file_type: Annotated[str, Form(max_length=12)],
+    source_url: Annotated[str, Form(max_length=2048)],
+):
+    rate_limit(request, "uploads", 12)
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    if run.status != "awaiting_feedback" or (run.approval or {}).get("stage") != "plan":
+        raise HTTPException(409, "Add documents while reviewing the research plan.")
+    body = document.file.read(MAX_BYTES + 1)
+    try:
+        text, metadata = parse_document(body, file_type)
+        source = make_source(
+            source_url,
+            metadata.get("title") or document.filename or "User document",
+            text,
+            source_type="web" if file_type == "html" else file_type,
+            author=metadata.get("author"),
+        ).model_dump()
+    except Exception as exc:
+        raise HTTPException(
+            422, "Invalid document, unsupported format, or invalid public source URL."
+        ) from exc
+    source["credibility_indicators"].append("user_provided_content")
+    source["id"] = "U-" + digest(source["url"] + source["content_hash"])[:16]
+    existing = db.scalars(
+        select(EvidenceRecord.source_id)
+        .where(EvidenceRecord.run_id == run.id)
+        .limit(10)
+    ).all()
+    if source["id"] not in existing and len(existing) >= 10:
+        raise HTTPException(
+            409, "This research session already has ten uploaded documents."
+        )
+    passages = select_passages([source], run.topic)
+    db.merge(
+        EvidenceRecord(
+            run_id=run.id, source_id=source["id"], source=source, passages=passages
+        )
+    )
+    db.commit()
+    return {"source": source, "passages": passages}
+
+
+@router.get("/research/{run_id}/reports")
+def report_versions(db: Database, user: ApiUser, run_id: UUID):
+    run = get_owned_run(db, user.id, run_id)
+    return [
+        {
+            "id": row.id,
+            "version": row.version,
+            "evaluation": row.evaluation,
+            "created_at": row.created_at,
+        }
+        for row in list_versions(db, run.id)
+    ]
+
+
+@router.get("/research/{run_id}/findings")
+def findings(db: Database, user: ApiUser, run_id: UUID):
+    run = get_owned_run(db, user.id, run_id)
+    return run.findings or {"claims": [], "reviews": [], "critique": {}}
+
+
+@router.get("/research/{run_id}/reports/{version_id}/{extension}")
+def download(
+    request: Request,
+    db: Database,
+    user: ApiUser,
+    run_id: UUID,
+    version_id: UUID,
+    extension: str,
+    inline: bool = False,
+):
+    run = get_owned_run(db, user.id, run_id)
+    row = db.get(ReportVersion, str(version_id))
+    if not row or row.run_id != run.id or extension not in {"md", "pdf", "docx"}:
+        raise HTTPException(404, "Report version not found.")
+    artifact = ReportStorage(request.app.state.settings.report_dir).path(
+        row.id, extension
+    )
+    if not artifact.is_file():
+        raise HTTPException(404, "Report file is unavailable.")
+    return FileResponse(
+        artifact,
+        filename=f"research-report-v{row.version}.{extension}",
+        content_disposition_type="inline" if inline else "attachment",
+    )
+
+
+@router.delete("/research/{run_id}/reports/{version_id}", status_code=204)
+def remove_report(
+    request: Request, db: Database, user: ApiUser, run_id: UUID, version_id: UUID
+):
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    row = db.get(ReportVersion, str(version_id))
+    if not row or row.run_id != run.id:
+        raise HTTPException(404, "Report version not found.")
+    ReportStorage(request.app.state.settings.report_dir).delete(row.id)
+    db.delete(row)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.get("/research/{run_id}/events")
+async def events(request: Request, db: Database, user: ApiUser, run_id: UUID):
+    owned = get_owned_run(db, user.id, run_id)
+    run_key, owner_key = owned.id, user.id
+    sessions = request.app.state.sessions
+    db.close()
+
+    def read():
+        with sessions() as connection:
+            run = owned_run(connection, owner_key, run_key)
+            return RunView.model_validate(run).model_dump(mode="json") if run else None
+
+    async def stream():
+        previous = None
+        for _ in range(120):
+            if await request.is_disconnected():
+                break
+            state = await anyio.to_thread.run_sync(read)
+            if state is None:
+                break
+            message = json.dumps(state, ensure_ascii=False)
+            if message != previous:
+                yield f"id: {state['updated_at']}\ndata: {message}\n\n"
+                previous = message
+            else:
+                yield ": keepalive\n\n"
+            if state["status"] in {
+                "completed",
+                "failed",
+                "cancelled",
+                "awaiting_feedback",
+            }:
+                break
+            await anyio.sleep(2)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )

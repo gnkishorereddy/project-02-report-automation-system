@@ -1,0 +1,257 @@
+from threading import Barrier
+
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from research_and_analyst.agents.model_gateway import Budget, ResearchLimitError
+from research_and_analyst.config.settings import ModelConfig
+from research_and_analyst.research.evidence import make_source
+from research_and_analyst.schemas.research import Limits
+from research_and_analyst.workflows.deep_research import build_research_graph
+from research_and_analyst.workflows.state import ResearchContext
+
+
+class ResearchModel:
+    def __init__(self, *, gap=False, missing_citations=False, poor_readability=False):
+        self.gap = gap
+        self.missing_citations = missing_citations
+        self.poor_readability = poor_readability
+        self.calls = []
+
+    def ask(self, role, schema, payload, budget):
+        self.calls.append((role, payload))
+        if role == "planner":
+            output = {
+                "objective": "Compare local transport",
+                "scope": payload.get("human_feedback", "Two cities"),
+                "questions": [
+                    {
+                        "question": "How reliable are city buses?",
+                        "rationale": "Reliability is comparable",
+                    }
+                ],
+                "preferred_sources": ["Transport authority"],
+            }
+        elif role == "analysts":
+            output = {
+                "analysts": [
+                    {
+                        "role": role,
+                        "expertise": "Transport",
+                        "objective": f"Investigate {role}",
+                        "questions": [f"Compare {role} buses"],
+                    }
+                    for role in ("West", "East")
+                ]
+            }
+        elif role == "queries":
+            output = {
+                "queries": [
+                    payload["analyst"]["role"]
+                    + (" updated" if payload["research_gaps"] else " primary")
+                ]
+            }
+        elif role == "analyst":
+            output = {
+                "claims": [
+                    {
+                        "statement": "The service includes local buses.",
+                        "evidence_ids": [
+                            passage["id"] for passage in payload["passages"]
+                        ]
+                        + ["fabricated"],
+                    }
+                ],
+                "open_questions": [],
+            }
+        elif role == "critic":
+            first = sum(stage == "critic" for stage, _ in self.calls) == 1
+            output = {
+                "missing_questions": ["Check West timetable"]
+                if self.gap and first
+                else [],
+                "possible_contradictions": [],
+            }
+        elif role == "fact_check":
+            output = {
+                "reviews": [
+                    {
+                        "claim_id": claim["id"],
+                        "status": "supported",
+                        "supporting_ids": ["missing"]
+                        if self.missing_citations
+                        else claim["evidence_ids"],
+                        "conflicting_ids": [],
+                        "explanation": "Public timetable",
+                    }
+                    for claim in payload["claims"]
+                ]
+            }
+        elif role == "writer":
+            output = {
+                "title": "Transport study",
+                "sections": [
+                    {
+                        "title": "Service patterns",
+                        "claim_ids": [c["id"] for c in payload["claims"]] + ["invalid"],
+                    }
+                ],
+            }
+        elif role == "reviewer":
+            output = {
+                "relevance": 0.9,
+                "completeness": 0.9,
+                "readability": 0.5 if self.poor_readability else 0.9,
+                "issues": ["Improve section titles"] if self.poor_readability else [],
+            }
+        return schema.model_validate(output)
+
+
+class OfflineSearch:
+    def __init__(self, *, parallel=False, fails=False):
+        self.barrier = Barrier(2, timeout=5) if parallel else None
+        self.fails = fails
+
+    def search(self, query, max_results=4):
+        if self.barrier and "primary" in query:
+            self.barrier.wait()
+        if self.fails:
+            raise ConnectionError("offline")
+        publisher = "transport.gov" if query.startswith("West") else "transport.org"
+        return [
+            make_source(
+                f"https://{publisher}/{query.replace(' ', '-')}",
+                "Public timetable",
+                f"{query}: The service includes local buses. Service operates every day with city buses.",
+            ).model_dump()
+        ]
+
+
+def limits(**changes):
+    return Limits.model_validate(
+        {
+            "analysts": 2,
+            "iterations": 2,
+            "interview_turns": 1,
+            "queries_per_turn": 1,
+            "tool_calls": 6,
+            "graph_steps": 36,
+            "max_tokens": 90000,
+            "timeout_seconds": 60,
+            "revisions": 1,
+        }
+        | changes
+    )
+
+
+def invoke(*, config=None, model=None, search=None):
+    config = config or limits(require_approval=False)
+    graph = build_research_graph(InMemorySaver())
+    thread = {
+        "configurable": {"thread_id": "test"},
+        "recursion_limit": config.graph_steps,
+        "max_concurrency": 2,
+    }
+    runtime = ResearchContext(
+        model or ResearchModel(), search or OfflineSearch(), Budget(config)
+    )
+    result = graph.invoke(
+        {"topic": "Transport", "mode": "standard"}, thread, context=runtime
+    )
+    return graph, thread, runtime, result
+
+
+def test_parallel_research_refines_queries_and_grounded_reports():
+    _, _, _, result = invoke(
+        model=ResearchModel(gap=True), search=OfflineSearch(parallel=True)
+    )
+    assert result["iteration"] == 2
+    assert result["usage"]["tool_calls"] == 4
+    assert len(result["sources"]) == 4
+    assert result["reviews"][0]["status"] == "supported"
+    assert "fabricated" not in result["final_report"]
+    assert "https://transport.gov/" in result["final_report"]
+    assert result["evaluation"]["needs_review"] is False
+
+
+def test_approval_resume_applies_feedback_after_rebuilding_runtime():
+    graph, thread, runtime, initial = invoke(config=limits())
+    assert initial["__interrupt__"][0].value["stage"] == "plan"
+    outcome = graph.invoke(
+        Command(resume={"feedback": "Only compare municipal bus service"}),
+        thread,
+        context=runtime,
+    )
+    assert "Only compare municipal bus service" in outcome["final_report"]
+    assert len([role for role, _ in runtime.model.calls if role == "planner"]) == 2
+
+
+def test_rejection_skips_research():
+    graph, thread, runtime, _ = invoke(config=limits())
+    outcome = graph.invoke(
+        Command(resume={"action": "reject"}), thread, context=runtime
+    )
+    assert outcome["rejected"]
+    assert all(role != "queries" for role, _ in runtime.model.calls)
+
+
+def test_failed_search_is_bounded_and_yields_an_evidence_gap():
+    _, _, _, result = invoke(
+        config=limits(require_approval=False, tool_calls=1),
+        search=OfflineSearch(fails=True),
+    )
+    assert result["usage"]["tool_failures"] == 1
+    assert result["iteration"] == 1
+    assert "No verified claims" in result["final_report"]
+    assert result["evaluation"]["needs_review"]
+
+
+def test_invalid_citations_are_not_published_and_revisions_are_bounded():
+    _, _, _, result = invoke(
+        model=ResearchModel(missing_citations=True, poor_readability=True)
+    )
+    assert result["reviews"][0]["status"] == "insufficient_evidence"
+    assert result["evaluation"]["needs_review"]
+    assert result["revision"] == 1
+    assert "https://transport" not in result["final_report"]
+
+
+def test_budget_reserves_tokens_before_dispatch():
+    model = ModelConfig(provider="openai", model_name="offline", max_output_tokens=3000)
+    budget = Budget(limits(max_tokens=4000))
+    budget.reserve_model(model, 500)
+    with pytest.raises(ResearchLimitError, match="token budget"):
+        budget.reserve_model(model, 500)
+    with pytest.raises(ResearchLimitError, match="pricing"):
+        Budget(limits(max_cost_usd=0.01)).reserve_model(model, 10)
+
+
+def test_findings_review_can_request_one_more_round():
+    graph, thread, runtime, initial = invoke(
+        config=limits(require_approval=False, review_findings=True),
+    )
+    assert initial["__interrupt__"][0].value["stage"] == "findings"
+    researched = graph.invoke(
+        Command(
+            resume={"action": "research", "feedback": "Find an independent timetable"}
+        ),
+        thread,
+        context=runtime,
+    )
+    assert researched["iteration"] == 2
+    assert researched["__interrupt__"][0].value["stage"] == "findings"
+    completed = graph.invoke(
+        Command(resume={"action": "approve"}), thread, context=runtime
+    )
+    assert "final_report" in completed
+    assert completed["iteration"] == 2
+
+
+def test_cancelled_budget_blocks_tools_and_models():
+    budget = Budget(limits(), cancelled=lambda: True)
+    with pytest.raises(ResearchLimitError, match="cancelled"):
+        budget.reserve_tool()
+    with pytest.raises(ResearchLimitError, match="cancelled"):
+        budget.reserve_model(ModelConfig(provider="openai", model_name="offline"), 200)
+    assert budget.usage == {}

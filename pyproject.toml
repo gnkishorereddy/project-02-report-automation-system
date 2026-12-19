@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "automated-research-report-generation"
+version = "0.1.0"
+description = "Agentic AI research and report generation"
+readme = "README.md"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[dependency-groups]
+dev = ["pytest>=8.4,<9", "ruff>=0.13,<1"]
+evaluation = ["deepeval>=3,<4"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+include = ["research_and_analyst", "research_and_analyst.*"]
+namespaces = true
+
+[tool.setuptools.package-data]
+research_and_analyst = ["config/*.yaml", "api/templates/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:deepeval"
+
+[tool.ruff]
+target-version = "py311"
+

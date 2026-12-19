@@ -1,0 +1,34 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+.vscode/
+
+.env
+.env.*
+!.env.example
+logs
+archive
+
+generated_report/
+*.db
+*.db-shm
+*.db-wal
+.uv-cache/
+.uv-python/
+.local-test/
+frontend/node_modules/
+frontend/dist/
+.pytest_cache/
+.deepeval/
+.ruff_cache/
+frontend/test-results/
+frontend/playwright-report/
+
+data/

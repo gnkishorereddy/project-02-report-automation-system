@@ -1,0 +1,24 @@
+llm:
+  groq:
+    provider: "groq"
+    model_name: "openai/gpt-oss-120b"
+    temperature: 0
+    max_output_tokens: 2048
+    context_window: 16000
+
+  google:
+    provider: "google"
+    model_name: "gemini-3.6-flash"
+    temperature: 0
+    max_output_tokens: 2048
+    context_window: 16000
+
+  openai:
+     provider: "openai"
+     model_name: "gpt-4o"
+     temperature: 0
+     context_window: 16000
+
+# Optional model profiles can use provider azure_openai, anthropic, or bedrock.
+# Set model_name to the Azure deployment name or the provider's model ID.
+agent_models: {}
