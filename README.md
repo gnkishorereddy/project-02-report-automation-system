@@ -20,19 +20,59 @@ The LangGraph workflow plans research, creates analysts, pauses for user approva
 
 ## Local setup
 
-Install Python 3.11, UV and Node 22. Copy `.env.example` to `.env`. Set a random `JWT_SECRET` of at least 32 characters, the selected model's credentials and an optional Tavily API key. Wikipedia is the search fallback.
+Install Python 3.11 and UV, then open PowerShell in the project root. The repository includes `frontend/dist/`, so students using the pre-built UI can run the application without Node.js.
 
-```sh
+### 1. Create the environment and install dependencies
+
+```powershell
 uv venv --python 3.11
 uv pip install -e .
-npm --prefix frontend ci
-npm --prefix frontend run build
+```
+
+### 2. Configure environment variables
+
+Create a local `.env` if it is missing, then generate a unique JWT signing secret.
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+uv run --no-project python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Copy the generated value into `JWT_SECRET` in `.env`. Use a secret of at least 32 characters and configure the API key for the selected LLM provider.
+
+```env
+JWT_SECRET=your_generated_secret
+LLM_PROVIDER=groq
+GROQ_API_KEY=your_groq_api_key
+OPENAI_API_KEY=your_openai_api_key
+TAVILY_API_KEY=your_tavily_api_key
+```
+
+Set `LLM_PROVIDER=openai` to make OpenAI the default. Only the selected provider's API key is required; leave unused keys empty. Leave `TAVILY_API_KEY` empty to use Wikipedia as the search fallback. For optional LangSmith metadata tracing, configure `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` and `LANGSMITH_METADATA_TRACING=true`. Each student should use their own credentials and JWT secret.
+
+### 3. Run the application
+
+```powershell
 uv run --no-project python main.py
 ```
 
-On Windows PowerShell, use `npm.cmd` if PowerShell blocks the npm script.
+Open the following URLs.
 
-If the pre-built `frontend/dist/` directory is included in the checkout, you can skip both npm commands and run the Python application directly. Rebuild the frontend when its source changes.
+- React Workbench: http://127.0.0.1:8000/app/
+- Swagger API: http://127.0.0.1:8000/docs
+
+Press **Ctrl+C** to stop the server. SQLite is initialized automatically on startup.
+
+### 4. Optional frontend setup and build
+
+If you want to edit or rebuild the React UI, install Node.js 22 and run these commands from the project root. Students using the supplied `frontend/dist/` can skip this step.
+
+```powershell
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+```
+
+For development with the frontend's hot-reload server, run `npm.cmd --prefix frontend run dev` in a separate terminal while the Python API is running. On Linux or macOS, use `npm` instead of `npm.cmd`.
 
 ### Editable package installation
 
@@ -42,7 +82,7 @@ If the pre-built `frontend/dist/` directory is included in the checkout, you can
 
 The generated `*.egg-info/` package metadata is ignored by Git.
 
-Open http://127.0.0.1:8000/ or http://127.0.0.1:8000/app/ for the React Workbench, or http://127.0.0.1:8000/docs for the API. The original forms are available as a fallback when the frontend has not been built. For development with automatic reload:
+The original forms are available as a fallback when the frontend has not been built. For backend development with automatic reload:
 
 ```sh
 uv run --no-project uvicorn research_and_analyst.api.main:app --reload
