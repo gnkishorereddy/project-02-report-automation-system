@@ -24,7 +24,9 @@ generated_report/
 .uv-python/
 .local-test/
 frontend/node_modules/
-frontend/dist/
+# Include the pre-built UI so students can run the app without Node.js.
+!frontend/dist/
+!frontend/dist/**
 .pytest_cache/
 .deepeval/
 .ruff_cache/

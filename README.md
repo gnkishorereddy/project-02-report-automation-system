@@ -32,6 +32,8 @@ uv run --no-project python main.py
 
 On Windows PowerShell, use `npm.cmd` if PowerShell blocks the npm script.
 
+If the pre-built `frontend/dist/` directory is included in the checkout, you can skip both npm commands and run the Python application directly. Rebuild the frontend when its source changes.
+
 ### Editable package installation
 
 `pyproject.toml` defines the Python distribution and uses setuptools to discover the `research_and_analyst` package, including its subpackages and configuration files. Its runtime dependencies come directly from `requirements.txt`.
