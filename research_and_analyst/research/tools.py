@@ -1,18 +1,11 @@
 from typing import Protocol
 
 import httpx
-from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, Field
 from tavily import TavilyClient
 
 from research_and_analyst.config.settings import Settings
 from research_and_analyst.research.evidence import make_source
 from research_and_analyst.research.parsers import parse_document
-
-
-class SearchInput(BaseModel):
-    query: str = Field(min_length=1, max_length=300)
-    max_results: int = Field(default=4, ge=1, le=8)
 
 
 class SearchBackend(Protocol):
@@ -28,12 +21,6 @@ class WebSearch:
             else None
         )
         self.full_text = settings.search_full_text
-        self.tool = StructuredTool.from_function(
-            self.search,
-            name="search_research_sources",
-            args_schema=SearchInput,
-            description="Search public sources for evidence about a research question.",
-        )
 
     def search(self, query: str, max_results: int = 4) -> list[dict]:
         if self.tavily is None:
