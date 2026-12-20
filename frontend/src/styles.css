@@ -277,6 +277,32 @@ summary svg { display:inline-block; vertical-align:middle; margin-right:.3rem; }
 .quality-list li { display:flex; align-items:flex-start; justify-content:space-between; gap:.55rem; border-top:1px solid var(--border); padding:.55rem 0; }
 .chart { margin:.8rem 0; }
 
+/* Midnight surfaces and electric blue accents */
+[data-theme="dark"] body { background:radial-gradient(ellipse at 76% 0%, #14243c 0%, var(--background) 64%); background-attachment:fixed; }
+[data-theme="dark"] .panel { background:linear-gradient(145deg,#162338 0%,var(--panel) 70%); }
+[data-theme="dark"] .button-primary { background:linear-gradient(120deg,#78b5ff,#4088ef); border-color:#73afff55; }
+[data-theme="dark"] .button-primary:not(:disabled):hover { background:linear-gradient(120deg,#91c5ff,#579dff); }
+[data-theme="dark"] .nav-list a[aria-current="page"],
+[data-theme="dark"] .recent-nav a[aria-current="page"] { background:linear-gradient(95deg,#19365b,var(--accent-soft) 45%,#15263d 100%); color:#9ac8ff; }
+[data-theme="dark"] .auth-identity { background:radial-gradient(ellipse at 24% 22%,#193c68 0%,#0c1c34 65%); }
+@media (hover:hover) {
+  [data-theme="dark"] .button:not(:disabled),
+  [data-theme="dark"] .nav-list a,
+  [data-theme="dark"] .recent-nav a,
+  [data-theme="dark"] .suggestions a { transition:box-shadow .18s ease,border-color .18s ease,background-color .18s ease; }
+  [data-theme="dark"] .button-primary:not(:disabled):hover { box-shadow:0 0 18px #579dff33; }
+  [data-theme="dark"] .button-outline:not(:disabled):hover,
+  [data-theme="dark"] .suggestions a:hover { border-color:#579dff80; box-shadow:0 0 12px #579dff18; }
+  [data-theme="dark"] .nav-list a:hover,
+  [data-theme="dark"] .recent-nav a:hover { box-shadow:inset 0 0 12px #579dff12; }
+}
+@media (prefers-reduced-motion:reduce) {
+  [data-theme="dark"] .button,
+  [data-theme="dark"] .nav-list a,
+  [data-theme="dark"] .recent-nav a,
+  [data-theme="dark"] .suggestions a { transition:none; }
+}
+
 @media(max-width:1120px) { .session-layout.with-context { grid-template-columns:minmax(0,1fr) 200px; } .document-layout { grid-template-columns:minmax(0,1fr); } .report-toc { position:static; } }
 @media(max-width:920px) {
   .shell:not(.sidebar-closed) { --sidebar-size:min(var(--sidebar-width,232px),42vw); }
