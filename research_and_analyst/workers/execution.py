@@ -1,3 +1,5 @@
+"""Execute durable research jobs, restore graph checkpoints and persist workflow results."""
+
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
@@ -6,12 +8,6 @@ from langgraph.types import Command
 from langsmith import tracing_context
 from sqlalchemy import select
 
-from research_and_analyst.agents.model_gateway import (
-    Budget,
-    ModelGateway,
-    ModelRateLimitError,
-    ResearchLimitError,
-)
 from research_and_analyst.database.models import (
     EvidenceRecord,
     ReportVersion,
@@ -23,23 +19,32 @@ from research_and_analyst.observability.trace import ResearchTrace
 from research_and_analyst.reporting.storage import ReportStorage
 from research_and_analyst.research.tools import WebSearch
 from research_and_analyst.schemas.research import Limits, Mode
-from research_and_analyst.utils.model_loader import ModelLoader
+from research_and_analyst.utils.model_loader import (
+    Budget,
+    ModelGateway,
+    ModelLoader,
+    ModelRateLimitError,
+    ResearchLimitError,
+)
 from research_and_analyst.workflows.deep_research import build_research_graph
 from research_and_analyst.workflows.limits import get_limits
 from research_and_analyst.workflows.state import ResearchContext
 
 
 def lock_run(db, run_id: str):
+    """Load the research session inside the current database transaction."""
     return db.get(ResearchRun, run_id, with_for_update=True)
 
 
 def checkpoint_interrupt(snapshot):
+    """Extract a pending human approval from a graph checkpoint."""
     return next(
         (item.value for task in snapshot.tasks for item in task.interrupts), None
     )
 
 
 def snapshot_evidence(db, run_id: str, state: dict[str, Any]):
+    """Persist source records and passages collected by the workflow."""
     grouped = defaultdict(list)
     for passage in state.get("passages", []):
         grouped[passage["source_id"]].append(passage)
@@ -61,6 +66,7 @@ def snapshot_evidence(db, run_id: str, state: dict[str, Any]):
 
 
 def status_for(pause: dict | None, result: dict):
+    """Translate the graph result or interrupt into a research status and stage."""
     if pause:
         return "awaiting_feedback", pause["stage"]
     if result.get("rejected"):
@@ -75,6 +81,7 @@ def status_for(pause: dict | None, result: dict):
 def execute_locked(
     sessions, checkpointer, settings, job_id: str, *, model=None, search=None
 ):
+    """Execute a pending job from its checkpoint and persist success, pause or failure."""
     with sessions.begin() as db:
         job = db.get(ResearchJob, job_id)
         if not job or job.status in {"done", "failed", "cancelled"}:
@@ -264,6 +271,7 @@ def record_progress(
     context: ResearchContext,
     trace: ResearchTrace,
 ):
+    """Persist live workflow activity and resource usage for the frontend."""
     for namespace, updates in stream:
         if "__interrupt__" in updates:
             continue

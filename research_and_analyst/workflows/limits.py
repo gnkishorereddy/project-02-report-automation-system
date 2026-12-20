@@ -1,3 +1,5 @@
+"""Default research-mode budgets and YAML configuration overrides."""
+
 from research_and_analyst.config.settings import Settings, read_config
 from research_and_analyst.schemas.research import Limits, Mode
 
@@ -40,6 +42,7 @@ MODE_LIMITS = {
 
 
 def get_limits(settings: Settings, mode: Mode) -> Limits:
+    """Return validated limits for a research mode, including configured overrides."""
     overrides = (
         read_config(settings.config_path).get("research_modes", {}).get(mode.value, {})
     )

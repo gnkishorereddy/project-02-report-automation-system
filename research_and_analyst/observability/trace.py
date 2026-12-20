@@ -1,3 +1,5 @@
+"""Record optional research workflow metadata in LangSmith."""
+
 from uuid import UUID
 
 from langsmith import Client, RunTree
@@ -7,6 +9,7 @@ from research_and_analyst.prompt_lib.deep_research import PROMPT_VERSION
 
 
 class ResearchTrace:
+    """Track the lifecycle and stage metadata of a research job."""
     def __init__(self, settings, run_id: str, job_id: str, mode: str):
         self.root = None
         if settings.langsmith_metadata_tracing and settings.langsmith_api_key:
@@ -38,6 +41,7 @@ class ResearchTrace:
                 )
 
     def stage(self, name: str, namespace: tuple[str, ...]):
+        """Record a completed workflow stage without sending research content."""
         if self.root is not None:
             try:
                 stage = self.root.create_child(
@@ -53,6 +57,7 @@ class ResearchTrace:
                 )
 
     def finish(self, status: str):
+        """Mark the research trace as finished with its final status."""
         if self.root is not None:
             try:
                 self.root.end(outputs={"status": status})

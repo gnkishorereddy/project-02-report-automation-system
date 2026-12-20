@@ -1,3 +1,5 @@
+"""Convert generated Markdown reports into Word documents and PDF files."""
+
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -7,6 +9,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 
 def write_docx(markdown: str, destination: Path) -> None:
+    """Write report headings, paragraphs and bullets to a DOCX document."""
     document = Document()
     for line in markdown.splitlines():
         heading, space, text = line.partition(" ")
@@ -20,6 +23,7 @@ def write_docx(markdown: str, destination: Path) -> None:
 
 
 def write_pdf(markdown: str, destination: Path) -> None:
+    """Render a readable PDF report with page formatting."""
     styles = getSampleStyleSheet()
     story = []
     for line in markdown.splitlines():

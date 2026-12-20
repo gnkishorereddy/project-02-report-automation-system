@@ -1,4 +1,5 @@
-# logger/__init__.py
+"""Expose a single shared structured logger for the application."""
+
 from .custom_logger import CustomLogger
 
 # Create a single shared logger instance

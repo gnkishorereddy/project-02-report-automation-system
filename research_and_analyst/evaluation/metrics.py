@@ -1,9 +1,12 @@
+"""Calculate reference-based retrieval scores and evaluator agreement."""
+
 from collections.abc import Sequence
 
 
 def retrieval_scores(
     expected: set[str], ranked: Sequence[str], k: int
 ) -> dict[str, float]:
+    """Calculate precision, recall and reciprocal rank for a deduplicated result list."""
     if k < 1 or not expected:
         raise ValueError("Use a positive cutoff and a nonempty reference set")
     top = list(dict.fromkeys(ranked))[:k]
@@ -26,6 +29,7 @@ def retrieval_scores(
 
 
 def evaluator_agreement(human: Sequence[str], evaluator: Sequence[str]) -> float:
+    """Return the fraction of paired human and evaluator verdicts that agree."""
     if len(human) != len(evaluator) or not human:
         raise ValueError("Provide paired ratings for one or more reviewed examples")
     return sum(

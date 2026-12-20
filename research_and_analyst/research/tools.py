@@ -1,3 +1,5 @@
+"""Retrieve public research evidence through Tavily or Wikipedia."""
+
 from typing import Protocol
 
 import httpx
@@ -9,10 +11,14 @@ from research_and_analyst.research.parsers import parse_document
 
 
 class SearchBackend(Protocol):
-    def search(self, query: str, max_results: int = 4) -> list[dict]: ...
+    """Define the search interface used by the research workflow and tests."""
+    def search(self, query: str, max_results: int = 4) -> list[dict]:
+        """Retrieve normalized evidence records for a search query."""
+        ...
 
 
 class WebSearch:
+    """Search public sources and normalize results for evidence processing."""
     def __init__(self, settings: Settings):
         key = settings.tavily_api_key
         self.tavily = (
@@ -23,6 +29,7 @@ class WebSearch:
         self.full_text = settings.search_full_text
 
     def search(self, query: str, max_results: int = 4) -> list[dict]:
+        """Retrieve Tavily results or use Wikipedia when no Tavily key is configured."""
         if self.tavily is None:
             return self.wikipedia(query, max_results)
         response = self.tavily.search(
@@ -52,6 +59,7 @@ class WebSearch:
         return records
 
     def wikipedia(self, query: str, max_results: int = 4) -> list[dict]:
+        """Query Wikipedia and convert returned extracts to source records."""
         response = httpx.get(
             "https://en.wikipedia.org/w/api.php",
             timeout=12,

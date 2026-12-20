@@ -1,3 +1,5 @@
+"""Main LangGraph research pipeline from planning to evaluation and revision."""
+
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Send, interrupt
@@ -26,6 +28,7 @@ from research_and_analyst.workflows.state import ResearchContext, ResearchState
 
 
 def plan_research(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Generate a structured research plan from the topic and optional feedback."""
     ctx = runtime.context
     plan = ctx.model.ask(
         "planner",
@@ -44,6 +47,7 @@ def plan_research(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def assign_analysts(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Create a team of specialist analysts within the configured limit."""
     ctx = runtime.context
     team = ctx.model.ask(
         "analysts",
@@ -65,6 +69,7 @@ def assign_analysts(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def plan_approval(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Pause for human plan approval when required and apply reviewed edits."""
     ctx = runtime.context
     if not ctx.budget.limits.require_approval:
         return {}
@@ -93,6 +98,7 @@ def plan_approval(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def after_plan(state: ResearchState):
+    """Route the approved, rejected, revised or regenerated research plan."""
     if state.get("rejected"):
         return END
     if state.get("regenerate_plan"):
@@ -103,6 +109,7 @@ def after_plan(state: ResearchState):
 
 
 def revise_plan(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Refine the research plan using human feedback."""
     ctx = runtime.context
     plan = ctx.model.ask(
         "planner",
@@ -121,6 +128,7 @@ def revise_plan(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def supervise(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Increment the research round and capture resource usage."""
     return {
         "iteration": state.get("iteration", 0) + 1,
         "usage": runtime.context.budget.snapshot(),
@@ -128,6 +136,7 @@ def supervise(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def dispatch(state: ResearchState):
+    """Send analyst assignments to parallel subgraph branches, focusing on research gaps."""
     gaps = state.get("critique", {}).get("missing_questions", [])
     analysts = state["analysts"]
     if state["iteration"] > 1:
@@ -165,6 +174,7 @@ def dispatch(state: ResearchState):
 
 
 def aggregate(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Merge analyst evidence and claims into the shared research state."""
     sources: list[dict] = []
     all_passages = {}
     all_claims = {}
@@ -212,6 +222,7 @@ def aggregate(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def critique(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Identify missing coverage and possible contradictions in the collected findings."""
     ctx = runtime.context
     if not state["claims"]:
         result = ResearchCritique(
@@ -273,6 +284,7 @@ def critique(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def after_critique(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Start another research round when gaps and budgets allow it, otherwise verify claims."""
     limits = runtime.context.budget.limits
     if (
         state["critique"]["missing_questions"]
@@ -284,6 +296,7 @@ def after_critique(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def fact_check(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Verify claims against cited passages in bounded batches and validate verdicts."""
     ctx = runtime.context
     passages = {item["id"]: item for item in state["passages"]}
     adjudications = []
@@ -399,6 +412,7 @@ def fact_check(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def findings_approval(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Pause for human findings review when configured."""
     if not runtime.context.budget.limits.review_findings:
         return {}
     choice = Approval.model_validate(
@@ -421,6 +435,7 @@ def findings_approval(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def after_findings(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Continue research, write the report or end based on the review decision."""
     limits = runtime.context.budget.limits
     if state.get("rejected"):
         return END
@@ -434,6 +449,7 @@ def after_findings(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def write_report(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Generate a structured outline and render the report using verified evidence."""
     ctx = runtime.context
     supported = {
         row["claim_id"] for row in state["reviews"] if row["status"] == "supported"
@@ -489,6 +505,7 @@ def write_report(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def evaluate(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Calculate citation coverage and request LLM relevance, completeness and readability scores."""
     ctx = runtime.context
     coverage = citation_coverage(state["reviews"])
     evaluation = {
@@ -531,6 +548,7 @@ def evaluate(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def revision_route(state: ResearchState, runtime: Runtime[ResearchContext]):
+    """Decide whether a bounded automatic report revision is required."""
     return (
         "revise_report"
         if state["evaluation"]["needs_review"]
@@ -541,6 +559,7 @@ def revision_route(state: ResearchState, runtime: Runtime[ResearchContext]):
 
 
 def revise_report(state: ResearchState):
+    """Combine review findings with revision instructions for the writer."""
     feedback = "\n".join(
         filter(
             None,
@@ -557,6 +576,7 @@ def revise_report(state: ResearchState):
 
 
 def build_research_graph(checkpointer):
+    """Connect workflow nodes, conditional routes and the persistent checkpointer."""
     graph = StateGraph(ResearchState, context_schema=ResearchContext)
     nodes = (
         plan_research,

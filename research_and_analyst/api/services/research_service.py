@@ -1,3 +1,5 @@
+"""Create research sessions and manage their background job lifecycle."""
+
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -19,12 +21,13 @@ from research_and_analyst.workflows.limits import get_limits
 
 
 class ResearchConflict(ValueError):
-    pass
+    """Identify an operation that is invalid for the current research state."""
 
 
 def add_job(
     db: Session, run: ResearchRun, action: str, payload: dict | None = None
 ) -> ResearchJob:
+    """Create a pending job and clear the research session's previous error."""
     run.status = "pending"
     run.error = None
     job = ResearchJob(
@@ -41,6 +44,7 @@ def add_job(
 def create_research(
     db: Session, settings: Settings, user_id: int, request: ResearchRequest
 ):
+    """Validate project ownership, model selection and budgets before queuing research."""
     if request.project_id:
         project = db.get(ResearchProject, request.project_id)
         if not project or project.user_id != user_id:
@@ -104,6 +108,7 @@ def create_research(
 
 
 def continue_research(db: Session, run: ResearchRun, approval: Approval):
+    """Validate human feedback and queue a resume operation for a paused workflow."""
     if run.status != "awaiting_feedback":
         raise ResearchConflict("This research session is not awaiting feedback.")
     stage = (run.approval or {}).get("stage")
@@ -131,6 +136,7 @@ def continue_research(db: Session, run: ResearchRun, approval: Approval):
 
 
 def request_revision(db: Session, run: ResearchRun, feedback: str):
+    """Queue a report revision for a completed research session."""
     if run.status != "completed":
         raise ResearchConflict(
             "A finished report is required before requesting revisions."
@@ -140,6 +146,7 @@ def request_revision(db: Session, run: ResearchRun, feedback: str):
 
 
 def retry_research(db: Session, run: ResearchRun):
+    """Reset the latest failed job so the background worker can retry it."""
     if run.status != "failed":
         raise ResearchConflict("Only failed research can be retried.")
     job = db.scalar(
@@ -157,6 +164,7 @@ def retry_research(db: Session, run: ResearchRun):
 
 
 def cancel_research(db: Session, run: ResearchRun):
+    """Mark an active run and its waiting jobs as cancelled."""
     if run.status not in {"pending", "queued", "running", "awaiting_feedback"}:
         raise ResearchConflict("This research session has already finished.")
     run.status, run.stage, run.approval = "cancelled", "cancelled", None
@@ -169,6 +177,7 @@ def cancel_research(db: Session, run: ResearchRun):
 
 
 def list_versions(db: Session, run_id: str):
+    """Return generated report versions in descending version order."""
     return db.scalars(
         select(ReportVersion)
         .where(ReportVersion.run_id == run_id)

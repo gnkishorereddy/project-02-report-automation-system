@@ -1,3 +1,5 @@
+"""LangGraph subgraph for an individual research analyst's search and claim extraction."""
+
 from time import monotonic
 
 from langgraph.graph import END, START, StateGraph
@@ -15,6 +17,7 @@ from research_and_analyst.workflows.state import AnalystState, ResearchContext
 
 
 def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
+    """Generate search queries, retrieve evidence and extract claims in token-aware batches."""
     ctx = runtime.context
     turn = state.get("turn", 0) + 1
     assignment = state["assignment"]
@@ -111,12 +114,14 @@ def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
 
 
 def route_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
+    """Continue research if unanswered questions and analyst turns remain."""
     remaining = state["turn"] < runtime.context.budget.limits.interview_turns
     gaps = state["branch_findings"]["open_questions"]
     return "research_turn" if remaining and gaps else "publish"
 
 
 def publish(state: AnalystState):
+    """Return the analyst's sources, passages, claims and activity to the main graph."""
     return {
         "batches": [
             {
@@ -135,6 +140,7 @@ def publish(state: AnalystState):
 
 
 def build_analyst_graph():
+    """Build the analyst subgraph with research, conditional iteration and publishing."""
     builder = StateGraph(AnalystState, context_schema=ResearchContext)
     builder.add_node("research_turn", research_turn)
     builder.add_node("publish", publish)

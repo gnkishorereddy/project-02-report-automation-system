@@ -1,3 +1,5 @@
+"""Validate claim verdicts, calculate citation coverage and render evidence-based reports."""
+
 from urllib.parse import urlsplit
 
 from research_and_analyst.schemas.research import (
@@ -9,6 +11,7 @@ from research_and_analyst.schemas.research import (
 
 def publisher_family(host: str) -> str:
     # Group common subdomains without treating public suffixes as publishers.
+    """Group common publisher subdomains for corroboration checks."""
     parts = host.split(".")
     return ".".join(
         parts[-3:]
@@ -27,6 +30,7 @@ def validate_reviews(
     *,
     cross_verify: bool,
 ):
+    """Check the verifier's cited evidence and enforce independent-source requirements."""
     by_claim = {review.claim_id: review for review in reviews}
     source_hosts = {
         source["id"]: (
@@ -87,6 +91,7 @@ def validate_reviews(
 
 
 def citation_coverage(reviews: list[dict]) -> float:
+    """Calculate the fraction of assessed claims with verified supporting evidence."""
     if not reviews:
         return 0.0
     supported = sum(
@@ -97,12 +102,14 @@ def citation_coverage(reviews: list[dict]) -> float:
 
 
 def single_line(text: str) -> str:
+    """Normalize report text to a single line and escape citation-like characters."""
     return " ".join(text.split()).translate(
         str.maketrans({"[": "［", "]": "］", "<": "‹", ">": "›"})
     )
 
 
 def render_report(state, outline: ReportOutline | None) -> str:
+    """Assemble the Markdown report from verified claims, limitations and source citations."""
     claims = {row["id"]: row for row in state["claims"]}
     reviews = {row["claim_id"]: row for row in state["reviews"]}
     sources = {row["id"]: row for row in state["sources"]}

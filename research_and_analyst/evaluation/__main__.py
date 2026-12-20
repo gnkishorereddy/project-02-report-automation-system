@@ -1,3 +1,5 @@
+"""Run offline retrieval benchmarks against labeled evidence fixtures."""
+
 import argparse
 import json
 from pathlib import Path
@@ -8,6 +10,7 @@ from research_and_analyst.research.evidence import clean_text, select_passages
 
 
 def rank_case(case: dict, cutoff: int) -> list[str]:
+    """Rank a benchmark case's evidence passages using the runtime retrieval logic."""
     sources = [
         {"id": item["id"], "text": text}
         for item in case["evidence"]
@@ -18,6 +21,7 @@ def rank_case(case: dict, cutoff: int) -> list[str]:
 
 
 def main():
+    """Load benchmark cases, calculate metrics and enforce the recall threshold."""
     parser = argparse.ArgumentParser(
         description="Evaluate reference-based retrieval cases."
     )

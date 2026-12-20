@@ -1,3 +1,5 @@
+"""Run the background research queue and apply report retention."""
+
 from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
 
@@ -21,6 +23,7 @@ class BackgroundResearch:
         self.thread = Thread(target=self.run, name="research-worker", daemon=True)
 
     def start(self):
+        """Recover interrupted pending jobs and start the worker thread."""
         with self.sessions.begin() as db:
             for job in db.scalars(
                 select(ResearchJob).where(ResearchJob.status.in_(["running", "queued"]))
@@ -33,14 +36,17 @@ class BackgroundResearch:
 
     def dispatch(self, job_id: str):
         # Jobs are already committed by the API; the database is the queue.
+        """Wake the worker after a new job has been committed."""
         self.wake.set()
 
     def close(self):
+        """Signal shutdown and wait for the worker thread to finish."""
         self.stop.set()
         self.wake.set()
         self.thread.join()
 
     def next_job(self):
+        """Find the oldest pending job whose research session is active."""
         with self.sessions() as db:
             return db.scalar(
                 select(ResearchJob.id)
@@ -53,6 +59,7 @@ class BackgroundResearch:
             )
 
     def run(self):
+        """Poll the database queue and execute jobs with SQLite checkpoints."""
         while not self.stop.is_set():
             self.wake.clear()
             try:
@@ -69,6 +76,7 @@ class BackgroundResearch:
 
 
 def apply_retention(sessions, settings):
+    """Remove report versions older than the configured retention period."""
     oldest = datetime.now(UTC) - timedelta(days=settings.report_retention_days)
     store = ReportStorage(settings.report_dir)
     with sessions.begin() as db:

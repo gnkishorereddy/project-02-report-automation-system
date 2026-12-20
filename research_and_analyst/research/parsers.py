@@ -1,3 +1,5 @@
+"""Extract bounded text and metadata from supported source-document formats."""
+
 import json
 from io import BytesIO
 
@@ -11,6 +13,7 @@ MAX_PAGES = 20
 
 
 def parse_document(content: bytes, file_type: str) -> tuple[str, dict]:
+    """Decode PDF, HTML, JSON, text or Markdown and clean the extracted content."""
     if len(content) > MAX_BYTES:
         raise ValueError("Document exceeds the extraction limit")
     metadata = {}

@@ -1,3 +1,5 @@
+"""System prompts and task-specific instructions for the research workflow roles."""
+
 PROMPT_VERSION = "research-1.0"
 
 BASE = """You are part of a research workflow. Follow the requested output schema.

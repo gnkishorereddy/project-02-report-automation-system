@@ -1,3 +1,5 @@
+"""SQLAlchemy tables and computed report metadata for persistent research data."""
+
 from datetime import datetime
 
 from sqlalchemy import (
@@ -20,10 +22,11 @@ from sqlalchemy.orm import (
 
 
 class Base(DeclarativeBase):
-    pass
+    """Base class for all SQLAlchemy database models."""
 
 
 class User(Base):
+    """Store account credentials and optional profile details."""
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -34,6 +37,7 @@ class User(Base):
 
 
 class LoginSession(Base):
+    """Store hashed refresh tokens and their expiration dates."""
     __tablename__ = "login_sessions"
 
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
@@ -44,6 +48,7 @@ class LoginSession(Base):
 
 
 class ResearchRun(Base):
+    """Persist the state, progress, limits and results of a research session."""
     __tablename__ = "research_runs"
 
     updated_at: Mapped[datetime] = mapped_column(
@@ -83,6 +88,7 @@ class ResearchRun(Base):
 
 
 class ResearchProject(Base):
+    """Group a user's research sessions under a named project."""
     __tablename__ = "research_projects"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -96,6 +102,7 @@ class ResearchProject(Base):
 
 
 class ResearchJob(Base):
+    """Store durable pending, running and completed background operations."""
     __tablename__ = "research_jobs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
@@ -112,6 +119,7 @@ class ResearchJob(Base):
 
 
 class EvidenceRecord(Base):
+    """Store a retrieved source and its evidence passages for a research run."""
     __tablename__ = "research_evidence"
 
     run_id: Mapped[str] = mapped_column(
@@ -123,6 +131,7 @@ class EvidenceRecord(Base):
 
 
 class ReportVersion(Base):
+    """Store version metadata, evaluation and human approval timestamps."""
     __tablename__ = "report_versions"
     __table_args__ = (UniqueConstraint("run_id", "version"),)
 

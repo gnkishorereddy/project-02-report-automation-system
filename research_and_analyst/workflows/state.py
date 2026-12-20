@@ -1,14 +1,17 @@
+"""Shared runtime context and typed state definitions for the research graphs."""
+
 import operator
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import Annotated, TypedDict
 
-from research_and_analyst.agents.model_gateway import Budget, ModelGateway
 from research_and_analyst.research.tools import SearchBackend
+from research_and_analyst.utils.model_loader import Budget, ModelGateway
 
 
 @dataclass
 class ResearchContext:
+    """Share the model gateway, search backend and synchronized resource budget across nodes."""
     model: ModelGateway
     search: SearchBackend
     budget: Budget
@@ -17,6 +20,7 @@ class ResearchContext:
     lock: Lock = field(default_factory=Lock)
 
     def reserve_query(self, query: str) -> bool:
+        """Deduplicate search queries and reserve their shared tool budget."""
         with self.lock:
             key = " ".join(query.casefold().split())
             if key in self.submitted or not self.budget.reserve_tool():
@@ -26,6 +30,7 @@ class ResearchContext:
 
 
 class AnalystState(TypedDict, total=False):
+    """State passed through an individual analyst subgraph."""
     branch_mode: str
     activity: dict
     assignment: dict
@@ -42,6 +47,7 @@ class AnalystState(TypedDict, total=False):
 
 
 class ResearchState(TypedDict, total=False):
+    """State shared across the main research workflow and its analyst outputs."""
     topic: str
     instructions: str
     mode: str

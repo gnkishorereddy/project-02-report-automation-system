@@ -1,3 +1,5 @@
+"""Optional deterministic DeepEval adapter for labeled retrieval benchmarks."""
+
 import json
 import os
 

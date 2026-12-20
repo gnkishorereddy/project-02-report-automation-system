@@ -3,10 +3,9 @@ import os
 import pytest
 from test_research_graph import limits
 
-from research_and_analyst.agents.model_gateway import Budget, ModelGateway
 from research_and_analyst.config.settings import Settings
 from research_and_analyst.schemas.research import QuerySet
-from research_and_analyst.utils.model_loader import ModelLoader
+from research_and_analyst.utils.model_loader import Budget, ModelGateway, ModelLoader
 
 
 @pytest.mark.skipif(

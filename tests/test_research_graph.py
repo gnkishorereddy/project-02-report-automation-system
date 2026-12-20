@@ -4,10 +4,10 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from research_and_analyst.agents.model_gateway import Budget, ResearchLimitError
 from research_and_analyst.config.settings import ModelConfig
 from research_and_analyst.research.evidence import make_source
 from research_and_analyst.schemas.research import Limits
+from research_and_analyst.utils.model_loader import Budget, ResearchLimitError
 from research_and_analyst.workflows.deep_research import build_research_graph
 from research_and_analyst.workflows.state import ResearchContext
 

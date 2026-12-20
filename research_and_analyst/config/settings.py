@@ -1,3 +1,5 @@
+"""Load environment settings and validate YAML model profiles."""
+
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -12,6 +14,7 @@ ROOT = PACKAGE.parent
 
 
 class ModelConfig(BaseModel):
+    """Define provider capabilities, request limits and optional token pricing."""
     model_config = ConfigDict(extra="forbid")
     provider: Literal[
         "openai", "azure_openai", "google", "groq", "anthropic", "bedrock"
@@ -31,6 +34,7 @@ class ModelConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_window(self):
+        """Ensure the requested output fits inside the model token limit."""
         if self.max_output_tokens >= self.request_token_limit:
             raise ValueError(
                 "max_output_tokens must be smaller than the request token limit"
@@ -39,15 +43,18 @@ class ModelConfig(BaseModel):
 
     @property
     def request_token_limit(self) -> int:
+        """Use the stricter of context size and configured per-minute token capacity."""
         return min(self.context_window, self.tokens_per_minute or self.context_window)
 
 
 class ModelCatalog(BaseModel):
+    """Collect named model profiles and optional agent-specific model assignments."""
     llm: dict[str, ModelConfig]
     agent_models: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_references(self):
+        """Reject agent assignments or fallbacks that reference unknown profiles."""
         referenced = set(self.agent_models.values())
         referenced.update(
             config.fallback for config in self.llm.values() if config.fallback
@@ -58,6 +65,7 @@ class ModelCatalog(BaseModel):
 
 
 class Settings(BaseSettings):
+    """Read runtime settings, storage paths and provider credentials from the environment."""
     model_config = SettingsConfigDict(
         env_file=".env", extra="ignore", hide_input_in_errors=True
     )
@@ -88,16 +96,19 @@ class Settings(BaseSettings):
     tavily_api_key: SecretStr | None = None
 
     def sqlite_url(self) -> URL:
+        """Build the SQLAlchemy URL for the application database."""
         return URL.create(
             "sqlite", database=str(self.data_dir.resolve() / "research.db")
         )
 
     @property
     def checkpoint_path(self) -> Path:
+        """Return the SQLite file used for LangGraph checkpoints."""
         return self.data_dir.resolve() / "checkpoints.db"
 
 
 def read_config(path: Path) -> dict:
+    """Load and validate a YAML configuration mapping."""
     with path.open(encoding="utf-8") as stream:
         config = yaml.safe_load(stream)
     if not isinstance(config, dict):
@@ -107,4 +118,5 @@ def read_config(path: Path) -> dict:
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    """Return the cached application settings."""
     return Settings()

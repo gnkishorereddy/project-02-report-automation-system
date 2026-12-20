@@ -1,3 +1,5 @@
+"""Configure shared structured JSON logging to the console and a log file."""
+
 import logging
 import os
 from datetime import datetime
@@ -6,6 +8,7 @@ import structlog
 
 
 class CustomLogger:
+    """Prepare timestamped log files and configure structured application logging."""
     def __init__(self, log_dir="logs"):
         # Ensure logs directory exists
         self.logs_dir = os.path.join(os.getcwd(), log_dir)
@@ -16,6 +19,7 @@ class CustomLogger:
         self.log_file_path = os.path.join(self.logs_dir, log_file)
 
     def get_logger(self, name=__file__):
+        """Configure logging handlers and return a named structured logger."""
         logger_name = os.path.basename(name)
 
         # Configure logging for console + file (both JSON)

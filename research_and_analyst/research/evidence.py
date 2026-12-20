@@ -1,3 +1,5 @@
+"""Normalize, redact, deduplicate and rank evidence retrieved for research."""
+
 import hashlib
 import ipaddress
 import re
@@ -19,6 +21,7 @@ SECRET = re.compile(
 
 
 def normalize_url(value: str) -> str:
+    """Validate a public HTTP URL and remove tracking parameters."""
     if CONTROL.search(value) or "\\" in value or len(value) > 2048:
         raise ValueError("Unsafe URL")
     url = urlsplit(value)
@@ -56,10 +59,12 @@ def normalize_url(value: str) -> str:
 
 
 def redact(text: str) -> str:
+    """Mask text matching known API credential patterns."""
     return SECRET.sub("[redacted]", text)
 
 
 def clean_text(text: str, limit: int) -> str:
+    """Remove control characters and suspicious instruction fragments from bounded text."""
     text = redact(text[: limit * 4])
     chunks = re.split(r"(?<=[.!?])\s+|[\r\n]+", text)
     cleaned = (
@@ -71,6 +76,7 @@ def clean_text(text: str, limit: int) -> str:
 
 
 def digest(value: str) -> str:
+    """Generate a stable SHA-256 identifier from text."""
     return hashlib.sha256(value.encode()).hexdigest()
 
 
@@ -83,6 +89,7 @@ def make_source(
     author=None,
     published_at=None,
 ):
+    """Construct a normalized source record with provenance and cleaned text."""
     canonical = normalize_url(url)
     text = clean_text(content, 9000)
     if len(text) < 45:
@@ -122,6 +129,7 @@ def make_source(
 def select_passages(
     sources: list[dict], query: str, *, maximum: int = 10, characters: int = 3200
 ) -> list[dict]:
+    """Split sources into bounded chunks and rank them by query-term overlap."""
     terms = set(WORD.findall(query.lower()))
     scored = []
     seen = set()
@@ -153,6 +161,7 @@ def select_passages(
 
 
 def merge_sources(sources: list[dict], additions: list[dict]) -> list[dict]:
+    """Combine source records while deduplicating URLs and content hashes."""
     output = list(sources)
     urls = {source["url"] for source in output}
     hashes = {source["content_hash"] for source in output}

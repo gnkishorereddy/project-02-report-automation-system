@@ -1,3 +1,5 @@
+"""JWT authentication, refresh-session rotation and request rate limiting."""
+
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from threading import Lock
@@ -18,12 +20,14 @@ REFRESH_PATH = "/api/v1/auth"
 
 
 def signing_key(settings: Settings):
+    """Return the configured JWT secret after checking its minimum length."""
     if settings.jwt_secret is None or len(settings.jwt_secret.get_secret_value()) < 32:
         raise HTTPException(503, "JWT_SECRET must contain at least 32 characters.")
     return settings.jwt_secret.get_secret_value()
 
 
 def issue_tokens(request: Request, response: Response, db: Database, user: User):
+    """Issue access and refresh cookies and persist the refresh token hash."""
     settings = request.app.state.settings
     key = signing_key(settings)
     now = datetime.now(UTC)
@@ -59,6 +63,7 @@ def issue_tokens(request: Request, response: Response, db: Database, user: User)
 
 
 def decode(request: Request, token: str, kind: str):
+    """Verify a JWT and return its authenticated user identifier."""
     try:
         payload = jwt.decode(
             token,
@@ -74,6 +79,7 @@ def decode(request: Request, token: str, kind: str):
 
 
 def require_user(request: Request, db: Database):
+    """Resolve the current user from a valid access token."""
     token = request.cookies.get(ACCESS)
     user = db.get(User, decode(request, token, "access")) if token else None
     if user is None:
@@ -85,11 +91,13 @@ ApiUser = Annotated[User, Depends(require_user)]
 
 
 class RateLimiter:
+    """Maintain process-local request counters within expiring time windows."""
     def __init__(self):
         self.buckets = {}
         self.lock = Lock()
 
     def increment(self, key: str) -> int:
+        """Increment the counter for a key and discard expired buckets."""
         now = monotonic()
         with self.lock:
             self.buckets = {
@@ -101,6 +109,7 @@ class RateLimiter:
 
 
 def rate_limit(request: Request, bucket: str, limit: int):
+    """Reject requests that exceed the configured rate for a client."""
     addr = request.client.host if request.client else "unknown"
     key = f"research:rate:{bucket}:{sha256(addr.encode()).hexdigest()}"
     if request.app.state.rate_limiter.increment(key) > limit:
@@ -112,6 +121,7 @@ def rate_limit(request: Request, bucket: str, limit: int):
 
 
 def refresh_session(request: Request, response: Response, db: Database):
+    """Validate and rotate a refresh token before issuing new cookies."""
     token = request.cookies.get(REFRESH)
     if not token:
         raise HTTPException(401, "Sign in to renew this session.")

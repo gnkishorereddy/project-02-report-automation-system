@@ -1,3 +1,5 @@
+"""Create the FastAPI application, initialize resources and serve the React Workbench."""
+
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -11,7 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from research_and_analyst.api.routes.v1 import router as api_router
 from research_and_analyst.api.security import RateLimiter
-from research_and_analyst.api.services.report_service import ResearchConflict
+from research_and_analyst.api.services.research_service import ResearchConflict
 from research_and_analyst.config.settings import ROOT, Settings, get_settings
 from research_and_analyst.database.db_config import initialize_database
 from research_and_analyst.logger import GLOBAL_LOGGER
@@ -19,7 +21,9 @@ from research_and_analyst.workers.tasks import BackgroundResearch, apply_retenti
 
 
 class WorkbenchFiles(StaticFiles):
+    """Serve the React build and support client-side navigation."""
     async def get_response(self, path, scope):
+        """Return a static file or the React entry point for an HTML navigation request."""
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as exc:
@@ -37,6 +41,7 @@ class WorkbenchFiles(StaticFiles):
 def create_app(
     settings: Settings | None = None, *, sessions=None, publisher=None
 ) -> FastAPI:
+    """Construct an application with configurable database and job dispatch dependencies."""
     config = settings or get_settings()
 
     @asynccontextmanager

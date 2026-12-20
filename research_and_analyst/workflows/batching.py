@@ -1,7 +1,9 @@
+"""Split ordered research payloads into batches that fit model request limits."""
+
 from collections.abc import Callable
 from typing import TypeVar
 
-from research_and_analyst.agents.model_gateway import ResearchLimitError
+from research_and_analyst.utils.model_loader import ResearchLimitError
 
 T = TypeVar("T")
 

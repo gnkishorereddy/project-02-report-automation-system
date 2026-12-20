@@ -3,15 +3,15 @@ from types import SimpleNamespace
 import pytest
 from test_research_graph import limits
 
-from research_and_analyst.agents.model_gateway import (
+from research_and_analyst.config.settings import ModelConfig
+from research_and_analyst.schemas.research import Findings, QuerySet
+from research_and_analyst.utils.model_loader import (
     Budget,
     ModelGateway,
     RateWindow,
     ResearchLimitError,
     input_tokens,
 )
-from research_and_analyst.config.settings import ModelConfig
-from research_and_analyst.schemas.research import Findings, QuerySet
 from research_and_analyst.workflows.batching import token_batches
 
 
@@ -152,10 +152,10 @@ def test_batches_fit_the_configured_model_request_limit():
 
 
 def test_rolling_minute_token_window_waits_for_capacity(monkeypatch):
-    from research_and_analyst.agents import model_gateway
+    from research_and_analyst.utils import model_loader
 
     clock = [100.0]
-    monkeypatch.setattr(model_gateway, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(model_loader, "monotonic", lambda: clock[0])
     window = RateWindow()
     window.calls.append([100.0, 6000])
     profile = ModelConfig(

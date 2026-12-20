@@ -1,3 +1,5 @@
+"""Version one HTTP API used by the React research workbench."""
+
 import json
 from base64 import b64encode
 from datetime import UTC, datetime
@@ -34,7 +36,7 @@ from research_and_analyst.api.security import (
     rate_limit,
     refresh_session,
 )
-from research_and_analyst.api.services.report_service import (
+from research_and_analyst.api.services.research_service import (
     cancel_research,
     continue_research,
     create_research,
@@ -69,6 +71,7 @@ SIZE = Annotated[int, Query(ge=1, le=100)]
 def register(
     request: Request, response: Response, db: Database, credentials: Registration
 ):
+    """Create an account and issue authentication cookies."""
     rate_limit(request, "auth", request.app.state.settings.auth_rate_per_minute)
     if len(credentials.password.encode()) > 72:
         raise HTTPException(422, "Use at most 72 UTF-8 bytes in a password.")
@@ -89,6 +92,7 @@ def register(
 
 @router.post("/auth/login", response_model=AccountView)
 def login(request: Request, response: Response, db: Database, credentials: Credentials):
+    """Verify credentials and establish a JWT session."""
     rate_limit(request, "auth", request.app.state.settings.auth_rate_per_minute)
     user = find_user(db, credentials.username)
     if not user or not verify_password(credentials.password, user.password):
@@ -100,12 +104,14 @@ def login(request: Request, response: Response, db: Database, credentials: Crede
 
 @router.post("/auth/refresh", response_model=AccountView)
 def refresh(request: Request, response: Response, db: Database):
+    """Rotate a valid refresh token and renew the session."""
     rate_limit(request, "refresh", request.app.state.settings.auth_rate_per_minute)
     return AccountView.model_validate(refresh_session(request, response, db))
 
 
 @router.post("/auth/logout", status_code=204)
 def logout(request: Request, db: Database):
+    """Revoke the refresh session and clear authentication cookies."""
     if token := request.cookies.get(REFRESH):
         db.execute(
             delete(LoginSession).where(
@@ -121,11 +127,13 @@ def logout(request: Request, db: Database):
 
 @router.get("/auth/me", response_model=AccountView)
 def me(user: ApiUser):
+    """Return the authenticated account profile."""
     return AccountView.model_validate(user)
 
 
 @router.patch("/auth/me", response_model=AccountView)
 def update_profile(db: Database, user: ApiUser, body: ProfileUpdate):
+    """Save changes to the current account email address."""
     if "email" in body.model_fields_set:
         user.email = body.email
     db.commit()
@@ -134,6 +142,7 @@ def update_profile(db: Database, user: ApiUser, body: ProfileUpdate):
 
 @router.put("/auth/me/photo", response_model=AccountView)
 def upload_photo(db: Database, user: ApiUser, photo: UploadFile):
+    """Validate, resize and save a profile photo for the current account."""
     limit = 5 * 1024 * 1024
     content = photo.file.read(limit + 1)
     if len(content) > limit:
@@ -162,6 +171,7 @@ def upload_photo(db: Database, user: ApiUser, photo: UploadFile):
 
 @router.delete("/auth/me/photo", response_model=AccountView)
 def remove_photo(db: Database, user: ApiUser):
+    """Remove the current account profile photo."""
     user.photo = None
     db.commit()
     return AccountView.model_validate(user)
@@ -169,6 +179,7 @@ def remove_photo(db: Database, user: ApiUser):
 
 @router.get("/config")
 def configuration(request: Request, user: ApiUser):
+    """Expose available model profiles and research limits to the frontend."""
     settings = request.app.state.settings
     loader = ModelLoader(settings)
     return {
@@ -193,6 +204,7 @@ def configuration(request: Request, user: ApiUser):
 
 @router.get("/projects")
 def projects(db: Database, user: ApiUser, offset: PAGE = 0, limit: SIZE = 25):
+    """List the current user's saved projects."""
     rows = db.scalars(
         select(ResearchProject)
         .where(ResearchProject.user_id == user.id)
@@ -207,6 +219,7 @@ def projects(db: Database, user: ApiUser, offset: PAGE = 0, limit: SIZE = 25):
 
 @router.post("/projects", status_code=201)
 def new_project(db: Database, user: ApiUser, body: ProjectRequest):
+    """Create a project owned by the current user."""
     if not (name := body.name.strip()):
         raise HTTPException(422, "Project name is required.")
     row = ResearchProject(id=str(uuid4()), user_id=user.id, name=name)
@@ -217,6 +230,7 @@ def new_project(db: Database, user: ApiUser, body: ProjectRequest):
 
 @router.patch("/projects/{project_id}")
 def rename_project(project_id: UUID, db: Database, user: ApiUser, body: ProjectRequest):
+    """Rename an existing project owned by the current user."""
     row = db.get(ResearchProject, str(project_id), with_for_update=True)
     if row is None or row.user_id != user.id:
         raise HTTPException(404, "Project not found.")
@@ -231,6 +245,7 @@ def rename_project(project_id: UUID, db: Database, user: ApiUser, body: ProjectR
 def start_research(
     request: Request, db: Database, user: ApiUser, body: ResearchRequest
 ):
+    """Create a research run and dispatch its first background job."""
     rate_limit(request, "research", 10)
     try:
         run, job = create_research(db, request.app.state.settings, user.id, body)
@@ -256,6 +271,7 @@ def research_history(
     report_approval: Literal["all", "approved", "pending"] = "all",
     sort: Literal["recent", "oldest", "updated"] = "recent",
 ):
+    """Filter and paginate the current user's research sessions."""
     query = select(ResearchRun).where(
         ResearchRun.user_id == user.id, ResearchRun.deleted_at.is_(None)
     )
@@ -304,6 +320,7 @@ def research_history(
 
 @router.get("/research/{run_id}", response_model=RunView)
 def research_status(db: Database, user: ApiUser, run_id: UUID):
+    """Return the latest state of an owned research session."""
     return get_owned_run(db, user.id, run_id)
 
 
@@ -311,6 +328,7 @@ def research_status(db: Database, user: ApiUser, run_id: UUID):
 def rename_research(
     db: Database, user: ApiUser, run_id: UUID, body: ResearchTitleRequest
 ):
+    """Update the display title of a research session."""
     run = get_owned_run(db, user.id, run_id, lock=True)
     run.title = body.title
     db.commit()
@@ -319,6 +337,7 @@ def rename_research(
 
 @router.delete("/research/{run_id}", status_code=204)
 def remove_research(db: Database, user: ApiUser, run_id: UUID):
+    """Soft-delete a finished research session from the workspace."""
     run = get_owned_run(db, user.id, run_id, lock=True)
     if run.status in {"pending", "queued", "running", "awaiting_feedback"}:
         raise HTTPException(409, "Cancel the active session before removing it.")
@@ -331,6 +350,7 @@ def remove_research(db: Database, user: ApiUser, run_id: UUID):
 def feedback(
     request: Request, db: Database, user: ApiUser, run_id: UUID, approval: Approval
 ):
+    """Resume a paused research workflow with human feedback."""
     run = get_owned_run(db, user.id, run_id, lock=True)
     queue_job(request, db, continue_research(db, run, approval))
     return run
@@ -338,6 +358,7 @@ def feedback(
 
 @router.post("/research/{run_id}/cancel", response_model=RunView)
 def cancel(db: Database, user: ApiUser, run_id: UUID):
+    """Cancel an active research session."""
     run = get_owned_run(db, user.id, run_id, lock=True)
     cancel_research(db, run)
     db.commit()
@@ -346,6 +367,7 @@ def cancel(db: Database, user: ApiUser, run_id: UUID):
 
 @router.post("/research/{run_id}/retry", status_code=202, response_model=RunView)
 def retry(request: Request, db: Database, user: ApiUser, run_id: UUID):
+    """Requeue the failed job for an owned research run."""
     run = get_owned_run(db, user.id, run_id, lock=True)
     queue_job(request, db, retry_research(db, run))
     return run
@@ -355,6 +377,7 @@ def retry(request: Request, db: Database, user: ApiUser, run_id: UUID):
 def revise(
     request: Request, db: Database, user: ApiUser, run_id: UUID, body: RevisionRequest
 ):
+    """Queue a new report revision using existing research evidence."""
     run = get_owned_run(db, user.id, run_id, lock=True)
     queue_job(request, db, request_revision(db, run, body.feedback))
     return run
@@ -364,6 +387,7 @@ def revise(
 def evidence(
     db: Database, user: ApiUser, run_id: UUID, offset: PAGE = 0, limit: SIZE = 25
 ):
+    """Return paginated evidence records collected for a research session."""
     run = get_owned_run(db, user.id, run_id)
     records = db.scalars(
         select(EvidenceRecord)
@@ -385,6 +409,7 @@ def upload_source(
     file_type: Annotated[str, Form(max_length=12)],
     source_url: Annotated[str, Form(max_length=2048)],
 ):
+    """Extract and attach a source document during plan approval."""
     rate_limit(request, "uploads", 12)
     run = get_owned_run(db, user.id, run_id, lock=True)
     if run.status != "awaiting_feedback" or (run.approval or {}).get("stage") != "plan":
@@ -426,6 +451,7 @@ def upload_source(
 
 @router.get("/research/{run_id}/reports")
 def report_versions(db: Database, user: ApiUser, run_id: UUID):
+    """List report versions, their evaluations and approval timestamps."""
     run = get_owned_run(db, user.id, run_id)
     versions = list_versions(db, run.id)
     jobs = {
@@ -454,6 +480,7 @@ def report_versions(db: Database, user: ApiUser, run_id: UUID):
 def approve_report(
     request: Request, db: Database, user: ApiUser, run_id: UUID, version_id: UUID
 ):
+    """Record human approval of one generated report version."""
     run = get_owned_run(db, user.id, run_id, lock=True)
     row = db.get(ReportVersion, str(version_id))
     if not row or row.run_id != run.id:
@@ -476,6 +503,7 @@ def approve_report(
     "/research/{run_id}/reports/{version_id}/approval", response_model=RunView
 )
 def reopen_report(db: Database, user: ApiUser, run_id: UUID, version_id: UUID):
+    """Clear human approval for a report version."""
     run = get_owned_run(db, user.id, run_id, lock=True)
     row = db.get(ReportVersion, str(version_id))
     if not row or row.run_id != run.id:
@@ -499,6 +527,7 @@ def reopen_report(db: Database, user: ApiUser, run_id: UUID, version_id: UUID):
 def review_evaluation(
     request: Request, db: Database, user: ApiUser, run_id: UUID, version_id: UUID
 ):
+    """Record or clear human acceptance of a version's evaluation."""
     run = get_owned_run(db, user.id, run_id, lock=True)
     row = db.get(ReportVersion, str(version_id))
     if not row or row.run_id != run.id:
@@ -515,6 +544,7 @@ def review_evaluation(
 
 @router.get("/research/{run_id}/findings")
 def findings(db: Database, user: ApiUser, run_id: UUID):
+    """Return claims, verification verdicts and the research critique."""
     run = get_owned_run(db, user.id, run_id)
     return run.findings or {"claims": [], "reviews": [], "critique": {}}
 
@@ -529,6 +559,7 @@ def download(
     extension: str,
     inline: bool = False,
 ):
+    """Serve an owned report artifact in the requested file format."""
     run = get_owned_run(db, user.id, run_id)
     row = db.get(ReportVersion, str(version_id))
     if not row or row.run_id != run.id or extension not in {"md", "pdf", "docx"}:
@@ -549,6 +580,7 @@ def download(
 def remove_report(
     request: Request, db: Database, user: ApiUser, run_id: UUID, version_id: UUID
 ):
+    """Delete one report version and its generated files."""
     run = get_owned_run(db, user.id, run_id, lock=True)
     row = db.get(ReportVersion, str(version_id))
     if not row or row.run_id != run.id:
@@ -561,6 +593,7 @@ def remove_report(
 
 @router.get("/research/{run_id}/events")
 async def events(request: Request, db: Database, user: ApiUser, run_id: UUID):
+    """Stream changes in research status using server-sent events."""
     owned = get_owned_run(db, user.id, run_id)
     run_key, owner_key = owned.id, user.id
     sessions = request.app.state.sessions
