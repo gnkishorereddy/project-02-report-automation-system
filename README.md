@@ -26,7 +26,7 @@ Install Python 3.11 and UV, then open PowerShell in the project root. The reposi
 
 ```powershell
 uv venv --python 3.11
-uv pip install -e .
+uv pip install -r requirements.txt
 ```
 
 ### 2. Configure environment variables
@@ -76,9 +76,9 @@ For development with the frontend's hot-reload server, run `npm.cmd --prefix fro
 
 ### Editable package installation
 
-`pyproject.toml` defines the Python distribution and uses setuptools to discover the `research_and_analyst` package, including its subpackages and configuration files. Its runtime dependencies come directly from `requirements.txt`.
+`pyproject.toml` defines the Python package, its runtime dependencies, and the configuration files included by setuptools.
 
-`uv pip install -e .` installs those dependencies and registers the project in `.venv` as an editable package. Python imports resolve to the source checkout, so code changes take effect without reinstalling the project. To install only dependencies, use `uv pip install -r requirements.txt`. Neither command creates a UV lock file.
+`requirements.txt` contains `-e .`, so `uv pip install -r requirements.txt` installs the project and its dependencies in editable mode. You can also run `uv pip install -e .` directly. Python imports resolve to the source checkout, so code changes take effect without reinstalling the project. Neither command creates a UV lock file.
 
 The generated `*.egg-info/` package metadata is ignored by Git.
 
