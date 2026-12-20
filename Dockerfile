@@ -12,7 +12,6 @@ ENV PYTHONUNBUFFERED=1 DATA_DIR=/app/data REPORT_DIR=/app/data/reports
 COPY requirements.txt ./
 RUN uv pip install --system --no-cache -r requirements.txt
 COPY research_and_analyst/ research_and_analyst/
-COPY static/ static/
 COPY --from=web /ui/dist frontend/dist
 EXPOSE 8000
 

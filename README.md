@@ -82,7 +82,7 @@ For development with the frontend's hot-reload server, run `npm.cmd --prefix fro
 
 The generated `*.egg-info/` package metadata is ignored by Git.
 
-The original forms are available as a fallback when the frontend has not been built. For backend development with automatic reload:
+For backend development with automatic reload:
 
 ```sh
 uv run --no-project uvicorn research_and_analyst.api.main:app --reload
@@ -132,7 +132,6 @@ The runtime measures citation coverage, supported claims, report quality, tokens
 - Keep .env and API credentials private. Rotate any Tavily key previously exposed in a prototype.
 - Source passages are treated as untrusted data. Upload limits, structured outputs, citation validation and human approval help control research quality; fact-checking remains subject to model accuracy.
 - Jobs and checkpoints persist on disk. A crash between a provider call and its checkpoint can repeat the call. Run one application process.
-- Earlier account data in `users.db` can be copied into the current database using `uv run --no-project python -m research_and_analyst.database.import_legacy_users users.db`. Historical exports remain on disk.
 
 ## Verification status
 

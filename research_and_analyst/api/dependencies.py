@@ -4,7 +4,7 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from research_and_analyst.database.repository import login_user, owned_run
+from research_and_analyst.database.repository import owned_run
 
 
 def get_db(request: Request):
@@ -13,11 +13,6 @@ def get_db(request: Request):
 
 
 Database = Annotated[Session, Depends(get_db)]
-
-
-def legacy_user(request: Request, db: Database):
-    token = request.cookies.get("session_id")
-    return login_user(db, token) if token else None
 
 
 def get_owned_run(db: Session, user_id: int, run_id: UUID | str, *, lock=False):

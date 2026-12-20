@@ -22,7 +22,7 @@ include = ["research_and_analyst", "research_and_analyst.*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-research_and_analyst = ["config/*.yaml", "api/templates/*.html"]
+research_and_analyst = ["config/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

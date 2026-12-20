@@ -106,18 +106,16 @@ def refresh(request: Request, response: Response, db: Database):
 
 @router.post("/auth/logout", status_code=204)
 def logout(request: Request, db: Database):
-    hashes = [
-        sha256(token.encode()).hexdigest()
-        for name in (REFRESH, "session_id")
-        if (token := request.cookies.get(name))
-    ]
-    if hashes:
-        db.execute(delete(LoginSession).where(LoginSession.token_hash.in_(hashes)))
+    if token := request.cookies.get(REFRESH):
+        db.execute(
+            delete(LoginSession).where(
+                LoginSession.token_hash == sha256(token.encode()).hexdigest()
+            )
+        )
         db.commit()
     response = Response(status_code=204)
     response.delete_cookie(ACCESS)
     response.delete_cookie(REFRESH, path=REFRESH_PATH)
-    response.delete_cookie("session_id")
     return response
 
 

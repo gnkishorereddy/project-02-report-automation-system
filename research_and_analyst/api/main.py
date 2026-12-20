@@ -2,19 +2,17 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from research_and_analyst.api.routes.report_routes import router as legacy_router
 from research_and_analyst.api.routes.v1 import router as api_router
 from research_and_analyst.api.security import RateLimiter
 from research_and_analyst.api.services.report_service import ResearchConflict
-from research_and_analyst.config.settings import PACKAGE, ROOT, Settings, get_settings
+from research_and_analyst.config.settings import ROOT, Settings, get_settings
 from research_and_analyst.database.db_config import initialize_database
 from research_and_analyst.logger import GLOBAL_LOGGER
 from research_and_analyst.workers.tasks import BackgroundResearch, apply_retention
@@ -62,11 +60,16 @@ def create_app(
 
     app = FastAPI(title="Research Report Generator", lifespan=lifespan)
     frontend = ROOT / "frontend" / "dist"
-    app.state.frontend_available = (frontend / "index.html").is_file()
-    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
-    app.state.templates = Jinja2Templates(directory=PACKAGE / "api" / "templates")
-    app.include_router(legacy_router)
+    frontend_available = (frontend / "index.html").is_file()
     app.include_router(api_router)
+
+    @app.get("/", include_in_schema=False)
+    def workbench():
+        if not frontend_available:
+            raise HTTPException(
+                503, "Frontend build missing. Run npm --prefix frontend run build."
+            )
+        return RedirectResponse("/app/", status_code=303)
 
     @app.exception_handler(ResearchConflict)
     def research_conflict(request: Request, error: ResearchConflict):
@@ -136,7 +139,7 @@ def create_app(
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return {"status": "ready"}
 
-    if app.state.frontend_available:
+    if frontend_available:
         app.mount(
             "/app", WorkbenchFiles(directory=frontend, html=True), name="frontend"
         )

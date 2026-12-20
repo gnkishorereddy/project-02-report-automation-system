@@ -45,24 +45,29 @@ def test_browser_auth_and_report_isolation(tmp_path):
     )
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine)
-    settings = Settings(report_dir=tmp_path)
+    settings = Settings(
+        report_dir=tmp_path, jwt_secret="a-local-test-key-with-more-than-32-characters"
+    )
     run_id = "240be28e-2eec-42db-90cd-fb9bce19fd91"
     with TestClient(
         create_app(settings, sessions=sessions, publisher=lambda job_id: None)
     ) as client:
         assert client.get("/health").status_code == 200
+        root = client.get("/", follow_redirects=False)
+        assert root.status_code == 303 and root.headers["location"] == "/app/"
+        assert client.get("/app/").status_code == 200
+        assert client.get("/static/css/styles.css").status_code == 404
+        assert client.get("/dashboard").status_code == 404
         assert (
-            client.post(
-                "/generate_report", data={"topic": "scope"}, follow_redirects=False
-            ).status_code
-            == 303
+            client.post("/api/v1/research", json={"topic": "scope"}).status_code == 401
         )
         for user in ("owner", "reader"):
             assert (
                 client.post(
-                    "/signup", data={"username": user, "password": "testing"}
+                    "/api/v1/auth/register",
+                    json={"username": user, "password": "testing"},
                 ).status_code
-                == 200
+                == 201
             )
         with sessions.begin() as db:
             owner = db.query(User).filter_by(username="owner").one()
@@ -78,15 +83,15 @@ def test_browser_auth_and_report_isolation(tmp_path):
         ReportStorage(tmp_path).save(run_id, "# Evidence\n\n- A source")
         assert (
             client.post(
-                "/login", data={"username": "reader", "password": "testing"}
+                "/api/v1/auth/login", json={"username": "reader", "password": "testing"}
             ).status_code
             == 200
         )
         report_path = f"/api/v1/research/{run_id}/reports/{run_id}"
         assert client.get(report_path + "/pdf").status_code == 404
         login = client.post(
-            "/login",
-            data={"username": "owner", "password": "testing"},
+            "/api/v1/auth/login",
+            json={"username": "owner", "password": "testing"},
             follow_redirects=False,
         )
         assert "HttpOnly" in login.headers["set-cookie"]

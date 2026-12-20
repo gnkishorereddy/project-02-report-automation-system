@@ -8,7 +8,7 @@ from uuid import uuid4
 import jwt
 from fastapi import Depends, HTTPException, Request, Response
 
-from research_and_analyst.api.dependencies import Database, legacy_user
+from research_and_analyst.api.dependencies import Database
 from research_and_analyst.config.settings import Settings
 from research_and_analyst.database.models import LoginSession, User
 
@@ -74,10 +74,8 @@ def decode(request: Request, token: str, kind: str):
 
 
 def require_user(request: Request, db: Database):
-    if token := request.cookies.get(ACCESS):
-        user = db.get(User, decode(request, token, "access"))
-    else:
-        user = legacy_user(request, db)
+    token = request.cookies.get(ACCESS)
+    user = db.get(User, decode(request, token, "access")) if token else None
     if user is None:
         raise HTTPException(401, "Sign in to access research.")
     return user
