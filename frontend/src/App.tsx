@@ -5,6 +5,7 @@ import { accountKey, api, ApiError } from "./api";
 import { Shell } from "./components/Shell";
 import { ErrorState, Skeleton } from "./components/ui";
 import { usePreferences } from "./stores/preferences";
+import type { Account } from "./types";
 const Auth = lazy(() => import("./features/Auth").then((module) => ({ default: module.Auth })));
 const Composer = lazy(() => import("./features/Composer").then((module) => ({ default: module.Composer })));
 const History = lazy(() => import("./features/History").then((module) => ({ default: module.History })));
@@ -29,7 +30,7 @@ export function App() {
     return () => window.removeEventListener("workbench:expired", expire);
   }, [cache]);
   const account = useQuery({ queryKey: accountKey, queryFn: async () => {
-    try { return await api<{ username: string }>("/auth/me"); }
+    try { return await api<Account>("/auth/me"); }
     catch (error) { if (error instanceof ApiError && error.status === 401) return null; throw error; }
   }, staleTime: 60000 });
   useEffect(() => { if (account.data) setExpired(false); }, [account.data]);
@@ -44,11 +45,11 @@ export function App() {
     const target = typeof from === "string" && from.startsWith("/") && !from.startsWith("//") && !from.includes("\\") ? from : "/";
     return <Navigate to={target} replace />;
   }
-  return <Routes><Route element={<Suspense fallback={<main className="workspace"><Skeleton /></main>}><Shell username={account.data.username} /></Suspense>}>
+  return <Routes><Route element={<Suspense fallback={<main className="workspace"><Skeleton /></main>}><Shell account={account.data} /></Suspense>}>
     <Route index element={<Overview />} /><Route path="/new" element={<Composer />} />
-    <Route path="/history" element={<History collection="all" />} /><Route path="/reports" element={<History collection="reports" />} />
-    <Route path="/sources" element={<History collection="sources" />} /><Route path="/evaluations" element={<History collection="evaluations" />} />
-    <Route path="/usage" element={<History collection="usage" />} /><Route path="/settings" element={<Settings />} />
+    <Route path="/history" element={<History key="history" collection="all" />} /><Route path="/reports" element={<History key="reports" collection="reports" />} />
+    <Route path="/sources" element={<History key="sources" collection="sources" />} /><Route path="/evaluations" element={<History key="evaluations" collection="evaluations" />} />
+    <Route path="/usage" element={<History key="usage" collection="usage" />} /><Route path="/settings" element={<Settings />} />
     <Route path="/settings/models" element={<Settings models />} /><Route path="/research/:runId" element={<Workspace />} />
     <Route path="*" element={<Navigate to="/" replace />} />
   </Route></Routes>;

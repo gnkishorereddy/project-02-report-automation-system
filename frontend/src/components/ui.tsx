@@ -16,7 +16,7 @@ export function IconButton({ label, children, ...props }: ComponentProps<"button
     <Tooltip.Portal><Tooltip.Content className="tooltip" sideOffset={7}>{label}</Tooltip.Content></Tooltip.Portal></Tooltip.Root>;
 }
 export function Status({ value }: { value: string }) {
-  const captions: Record<string, string> = { awaiting_feedback: "Awaiting approval", needs_review: "Needs review", report_ready: "Report ready" };
+  const captions: Record<string, string> = { awaiting_feedback: "Awaiting approval", pending_approval: "Awaiting approval", approved: "Approved", approved_with_findings: "Approved with findings", reviewed: "Reviewed", needs_review: "Needs review", report_ready: "Report ready" };
   return <span className={cn("status", "status-" + value)}><i />{captions[value] ?? value.replaceAll("_", " ")}</span>;
 }
 export function ErrorState({ message, retry }: { message: string; retry?: () => void }) {

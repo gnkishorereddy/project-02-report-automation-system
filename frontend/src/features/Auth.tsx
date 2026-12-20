@@ -5,10 +5,12 @@ import { Link, useLocation } from "react-router-dom";
 import { z } from "zod";
 import { accountKey, api } from "../api";
 import { Button, ErrorState, IconButton } from "../components/ui";
+import type { Account } from "../types";
 
 const schema = z.object({
   username: z.string().trim().min(3, "Use at least 3 characters.").max(120),
   password: z.string().min(6, "Use at least 6 characters."),
+  email: z.string().trim().max(254).pipe(z.union([z.literal(""), z.email("Enter a valid email address.")])).optional(),
 });
 export function Auth() {
   const location = useLocation();
@@ -17,7 +19,7 @@ export function Auth() {
   const [visible, show] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [fields, setFields] = useState<{ username?: string; password?: string }>({});
+  const [fields, setFields] = useState<{ username?: string; password?: string; email?: string }>({});
   const password = useRef<HTMLInputElement>(null);
   const visibilityDraft = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -34,7 +36,7 @@ export function Auth() {
     const values = schema.safeParse(Object.fromEntries(new FormData(event.currentTarget)));
     if (!values.success) {
       const errors = z.flattenError(values.error).fieldErrors;
-      setFields({ username: errors.username?.[0], password: errors.password?.[0] });
+      setFields({ username: errors.username?.[0], password: errors.password?.[0], email: errors.email?.[0] });
       return;
     }
     if (registering && new TextEncoder().encode(values.data.password).length > 72) {
@@ -42,7 +44,7 @@ export function Auth() {
     }
     setBusy(true);
     try {
-      const account = await api<{ username: string }>(registering ? "/auth/register" : "/auth/login", {
+      const account = await api<Account>(registering ? "/auth/register" : "/auth/login", {
         method: "POST", body: JSON.stringify(values.data), refreshSession: false,
       });
       cache.setQueryData(accountKey, account);
@@ -68,6 +70,8 @@ export function Auth() {
           <label htmlFor="username">Username</label><input id="username" name="username" autoComplete="username"
             aria-invalid={!!fields.username} aria-describedby={fields.username ? "username-error" : undefined} />
           {fields.username && <small id="username-error" role="alert">{fields.username}</small>}
+          {registering && <><label htmlFor="email">Email address (optional)</label><input id="email" name="email" type="email" autoComplete="email" maxLength={254} aria-invalid={!!fields.email} aria-describedby={fields.email ? "email-error" : undefined} />
+            {fields.email && <small id="email-error" role="alert">{fields.email}</small>}</>}
           <label htmlFor="password">Password</label>
           <div className="password"><input ref={password} id="password" name="password" type={visible ? "text" : "password"} autoComplete={registering ? "new-password" : "current-password"}
               aria-describedby={[registering && "password-help", fields.password && "password-error"].filter(Boolean).join(" ") || undefined} aria-invalid={!!fields.password} />

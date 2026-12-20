@@ -1,12 +1,15 @@
 import json
+from base64 import b64encode
 from datetime import UTC, datetime
 from hashlib import sha256
+from io import BytesIO
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import anyio
 from fastapi import APIRouter, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 
@@ -14,7 +17,9 @@ from research_and_analyst.api.dependencies import Database, get_owned_run, queue
 from research_and_analyst.api.models.request_models import (
     AccountView,
     Credentials,
+    ProfileUpdate,
     ProjectRequest,
+    Registration,
     ResearchRequest,
     ResearchTitleRequest,
     RevisionRequest,
@@ -62,13 +67,15 @@ SIZE = Annotated[int, Query(ge=1, le=100)]
 
 @router.post("/auth/register", response_model=AccountView, status_code=201)
 def register(
-    request: Request, response: Response, db: Database, credentials: Credentials
+    request: Request, response: Response, db: Database, credentials: Registration
 ):
     rate_limit(request, "auth", request.app.state.settings.auth_rate_per_minute)
     if len(credentials.password.encode()) > 72:
         raise HTTPException(422, "Use at most 72 UTF-8 bytes in a password.")
     user = User(
-        username=credentials.username, password=hash_password(credentials.password)
+        username=credentials.username,
+        password=hash_password(credentials.password),
+        email=credentials.email,
     )
     db.add(user)
     try:
@@ -77,7 +84,7 @@ def register(
         db.commit()
     except IntegrityError as exc:
         raise HTTPException(409, "Username already exists.") from exc
-    return AccountView(username=user.username)
+    return AccountView.model_validate(user)
 
 
 @router.post("/auth/login", response_model=AccountView)
@@ -88,13 +95,13 @@ def login(request: Request, response: Response, db: Database, credentials: Crede
         raise HTTPException(401, "Invalid username or password.")
     issue_tokens(request, response, db, user)
     db.commit()
-    return AccountView(username=user.username)
+    return AccountView.model_validate(user)
 
 
 @router.post("/auth/refresh", response_model=AccountView)
 def refresh(request: Request, response: Response, db: Database):
     rate_limit(request, "refresh", request.app.state.settings.auth_rate_per_minute)
-    return AccountView(username=refresh_session(request, response, db).username)
+    return AccountView.model_validate(refresh_session(request, response, db))
 
 
 @router.post("/auth/logout", status_code=204)
@@ -116,7 +123,50 @@ def logout(request: Request, db: Database):
 
 @router.get("/auth/me", response_model=AccountView)
 def me(user: ApiUser):
-    return AccountView(username=user.username)
+    return AccountView.model_validate(user)
+
+
+@router.patch("/auth/me", response_model=AccountView)
+def update_profile(db: Database, user: ApiUser, body: ProfileUpdate):
+    if "email" in body.model_fields_set:
+        user.email = body.email
+    db.commit()
+    return AccountView.model_validate(user)
+
+
+@router.put("/auth/me/photo", response_model=AccountView)
+def upload_photo(db: Database, user: ApiUser, photo: UploadFile):
+    limit = 5 * 1024 * 1024
+    content = photo.file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(413, "Profile photo must be 5 MB or smaller.")
+    try:
+        with Image.open(BytesIO(content), formats=["JPEG", "PNG", "WEBP"]) as image:
+            if image.width * image.height > 16_000_000:
+                raise HTTPException(422, "Profile photo dimensions are too large.")
+            avatar = ImageOps.exif_transpose(image)
+            avatar.thumbnail((256, 256))
+            output = BytesIO()
+            avatar.convert("RGB").save(output, format="JPEG", quality=85)
+    except (
+        UnidentifiedImageError,
+        Image.DecompressionBombError,
+        OSError,
+        ValueError,
+    ) as exc:
+        raise HTTPException(422, "Choose a valid JPEG, PNG or WebP image.") from exc
+    user.photo = "data:image/jpeg;base64," + b64encode(output.getvalue()).decode(
+        "ascii"
+    )
+    db.commit()
+    return AccountView.model_validate(user)
+
+
+@router.delete("/auth/me/photo", response_model=AccountView)
+def remove_photo(db: Database, user: ApiUser):
+    user.photo = None
+    db.commit()
+    return AccountView.model_validate(user)
 
 
 @router.get("/config")
@@ -205,6 +255,7 @@ def research_history(
     mode: Mode | None = None,
     status: Annotated[str, Query(max_length=32)] = "",
     collection: Literal["all", "reports", "sources", "evaluations"] = "all",
+    report_approval: Literal["all", "approved", "pending"] = "all",
     sort: Literal["recent", "oldest", "updated"] = "recent",
 ):
     query = select(ResearchRun).where(
@@ -229,6 +280,10 @@ def research_history(
             .where(ReportVersion.run_id == ResearchRun.id)
             .exists()
         )
+        if report_approval == "approved":
+            query = query.where(ResearchRun.approved_report_count > 0)
+        elif report_approval == "pending":
+            query = query.where(ResearchRun.latest_report_approved_at.is_(None))
     elif collection == "sources":
         query = query.where(
             select(EvidenceRecord.source_id)
@@ -387,12 +442,77 @@ def report_versions(db: Database, user: ApiUser, run_id: UUID):
             "version": row.version,
             "evaluation": row.evaluation,
             "created_at": row.created_at,
+            "approved_at": row.approved_at,
+            "evaluation_approved_at": row.evaluation_approved_at,
             "revision_instructions": jobs[row.id].payload.get("feedback")
             if row.id in jobs and jobs[row.id].action == "revise"
             else None,
         }
         for row in versions
     ]
+
+
+@router.put("/research/{run_id}/reports/{version_id}/approval", response_model=RunView)
+def approve_report(
+    request: Request, db: Database, user: ApiUser, run_id: UUID, version_id: UUID
+):
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    row = db.get(ReportVersion, str(version_id))
+    if not row or row.run_id != run.id:
+        raise HTTPException(404, "Report version not found.")
+    if (
+        not ReportStorage(request.app.state.settings.report_dir)
+        .path(row.id, "md")
+        .is_file()
+    ):
+        raise HTTPException(404, "Report file is unavailable.")
+    if row.approved_at is None:
+        row.approved_at = datetime.now(UTC)
+        run.updated_at = datetime.now(UTC)
+        db.commit()
+        db.refresh(run)
+    return run
+
+
+@router.delete(
+    "/research/{run_id}/reports/{version_id}/approval", response_model=RunView
+)
+def reopen_report(db: Database, user: ApiUser, run_id: UUID, version_id: UUID):
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    row = db.get(ReportVersion, str(version_id))
+    if not row or row.run_id != run.id:
+        raise HTTPException(404, "Report version not found.")
+    if row.approved_at is not None:
+        row.approved_at = None
+        run.updated_at = datetime.now(UTC)
+        db.commit()
+        db.refresh(run)
+    return run
+
+
+@router.put(
+    "/research/{run_id}/reports/{version_id}/evaluation-approval",
+    response_model=RunView,
+)
+@router.delete(
+    "/research/{run_id}/reports/{version_id}/evaluation-approval",
+    response_model=RunView,
+)
+def review_evaluation(
+    request: Request, db: Database, user: ApiUser, run_id: UUID, version_id: UUID
+):
+    run = get_owned_run(db, user.id, run_id, lock=True)
+    row = db.get(ReportVersion, str(version_id))
+    if not row or row.run_id != run.id:
+        raise HTTPException(404, "Report version not found.")
+    approved = request.method == "PUT"
+    if approved != (row.evaluation_approved_at is not None):
+        now = datetime.now(UTC)
+        row.evaluation_approved_at = now if approved else None
+        run.updated_at = now
+        db.commit()
+        db.refresh(run)
+    return run
 
 
 @router.get("/research/{run_id}/findings")

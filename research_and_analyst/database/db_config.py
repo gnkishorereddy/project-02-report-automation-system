@@ -47,6 +47,27 @@ def initialize_database(settings: Settings):
             connection.exec_driver_sql(
                 "ALTER TABLE research_runs ADD COLUMN title VARCHAR(300)"
             )
+        user_columns = {
+            column["name"] for column in inspect(connection).get_columns("users")
+        }
+        if "email" not in user_columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE users ADD COLUMN email VARCHAR(254)"
+            )
+        if "photo" not in user_columns:
+            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN photo TEXT")
+        report_columns = {
+            column["name"]
+            for column in inspect(connection).get_columns("report_versions")
+        }
+        if "approved_at" not in report_columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE report_versions ADD COLUMN approved_at DATETIME"
+            )
+        if "evaluation_approved_at" not in report_columns:
+            connection.exec_driver_sql(
+                "ALTER TABLE report_versions ADD COLUMN evaluation_approved_at DATETIME"
+            )
     return sessions
 
 

@@ -219,6 +219,10 @@ def execute_locked(
             job.status, job.updated_at = "done", datetime.now(UTC)
         trace.finish(status)
     except Exception as exc:  # noqa: BLE001 - keep durable state after a task failure
+        provider_status = getattr(exc, "status_code", None)
+        credential_error = provider_status in {401, 403} or type(exc).__name__ in {
+            "AuthenticationError", "PermissionDeniedError", "Unauthenticated", "PermissionDenied"
+        }
         GLOBAL_LOGGER.error(
             "Research job failed",
             run_id=run_id,
@@ -234,17 +238,19 @@ def execute_locked(
                 job.status = "cancelled"
             elif (
                 not isinstance(exc, (ResearchLimitError, ValueError))
+                and not credential_error
                 and job.attempts <= settings.job_retries
             ):
                 job.status, run.status = "pending", "pending"
                 run.error = "A research operation failed. A retry is scheduled."
             else:
                 job.status, run.status = "failed", "failed"
-                run.error = (
-                    str(exc)
-                    if isinstance(exc, (ResearchLimitError, ModelRateLimitError))
-                    else "Research could not finish. Check provider configuration and try again."
-                )
+                if credential_error:
+                    run.error = "LLM provider rejected the request (authentication or access denied). Check the API key and model permissions in .env, then restart the server and retry."
+                elif isinstance(exc, (ResearchLimitError, ModelRateLimitError)):
+                    run.error = str(exc)
+                else:
+                    run.error = "Research could not finish. Check provider configuration and try again."
             job.updated_at = datetime.now(UTC)
             status = run.status
         trace.finish(status)

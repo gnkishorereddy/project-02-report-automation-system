@@ -29,6 +29,8 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(120), unique=True)
     password: Mapped[str] = mapped_column(String(255))
+    email: Mapped[str | None] = mapped_column(String(254))
+    photo: Mapped[str | None] = mapped_column(Text)
 
 
 class LoginSession(Base):
@@ -132,6 +134,10 @@ class ReportVersion(Base):
     )
     version: Mapped[int]
     evaluation: Mapped[dict] = mapped_column(JSON)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    evaluation_approved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -145,5 +151,57 @@ add_mapped_attribute(
         .where(ReportVersion.run_id == ResearchRun.id)
         .correlate_except(ReportVersion)
         .exists()
+    ),
+)
+add_mapped_attribute(
+    ResearchRun,
+    "latest_report_approved_at",
+    column_property(
+        select(ReportVersion.approved_at)
+        .where(ReportVersion.run_id == ResearchRun.id)
+        .order_by(ReportVersion.version.desc())
+        .limit(1)
+        .correlate_except(ReportVersion)
+        .scalar_subquery()
+    ),
+)
+add_mapped_attribute(
+    ResearchRun,
+    "latest_evaluation_approved_at",
+    column_property(
+        select(ReportVersion.evaluation_approved_at)
+        .where(ReportVersion.run_id == ResearchRun.id)
+        .order_by(ReportVersion.version.desc())
+        .limit(1)
+        .correlate_except(ReportVersion)
+        .scalar_subquery()
+    ),
+)
+add_mapped_attribute(
+    ResearchRun,
+    "approved_report_count",
+    column_property(
+        select(func.count(ReportVersion.id))
+        .where(
+            ReportVersion.run_id == ResearchRun.id,
+            ReportVersion.approved_at.is_not(None),
+        )
+        .correlate_except(ReportVersion)
+        .scalar_subquery()
+    ),
+)
+add_mapped_attribute(
+    ResearchRun,
+    "latest_approved_report_id",
+    column_property(
+        select(ReportVersion.id)
+        .where(
+            ReportVersion.run_id == ResearchRun.id,
+            ReportVersion.approved_at.is_not(None),
+        )
+        .order_by(ReportVersion.version.desc())
+        .limit(1)
+        .correlate_except(ReportVersion)
+        .scalar_subquery()
     ),
 )

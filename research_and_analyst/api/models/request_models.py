@@ -18,6 +18,23 @@ class Credentials(BaseModel):
         return value
 
 
+class ProfileUpdate(BaseModel):
+    email: str | None = Field(
+        default=None, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$"
+    )
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def normalize_email(cls, value):
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+
+class Registration(Credentials, ProfileUpdate):
+    pass
+
+
 class ResearchRequest(BaseModel):
     topic: ShortText
     instructions: str = Field(default="", max_length=2000)
@@ -64,7 +81,14 @@ class RunView(BaseModel):
     limits: dict | None = None
     report_count: int = 0
     report_available: bool | None = None
+    latest_report_approved_at: datetime | None = None
+    latest_evaluation_approved_at: datetime | None = None
+    approved_report_count: int = 0
+    latest_approved_report_id: str | None = None
 
 
 class AccountView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
     username: str
+    email: str | None = None
+    photo: str | None = None

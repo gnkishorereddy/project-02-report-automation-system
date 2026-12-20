@@ -1,4 +1,5 @@
 export type Mode = "quick" | "standard" | "deep";
+export type Account = { username: string; email?: string | null; photo?: string | null };
 export type Status = "pending" | "queued" | "running" | "awaiting_feedback" | "completed" | "failed" | "cancelled";
 export type Analyst = { id?: string; role: string; expertise: string; objective: string; questions: string[] };
 export type Question = { question: string; rationale: string };
@@ -12,6 +13,8 @@ export type Evaluation = {
   citation_coverage: number; claim_count: number; source_count: number; issues: string[]; needs_review: boolean;
   relevance?: number; completeness?: number; readability?: number; type?: string;
 };
+export const evaluationStatus = (evaluation: Evaluation, approvedAt?: string | null) =>
+  approvedAt ? (evaluation.needs_review ? "approved_with_findings" : "approved") : (evaluation.needs_review ? "needs_review" : "report_ready");
 export type Usage = {
   tokens?: number; input_tokens?: number; output_tokens?: number; seconds?: number; tool_calls?: number; tool_successes?: number; tool_failures?: number;
   model_calls?: number; cost_usd?: number; unpriced_calls?: number;
@@ -26,9 +29,10 @@ export type Run = {
     analysts?: { role: string; status: string; sources: number; iteration: number; source_ids?: string[] }[] } | null;
   evaluation: Evaluation | null; usage: Usage | null; project_id: string | null; created_at: string; updated_at: string;
   limits: Limits | null; model_profile: string | null; report_count: number; report_available?: boolean | null;
+  latest_report_approved_at?: string | null; latest_evaluation_approved_at?: string | null; approved_report_count?: number; latest_approved_report_id?: string | null;
 };
 export const researchTitle = (run: Run) => run.title ?? run.topic;
-export type Version = { id: string; version: number; evaluation: Evaluation; created_at: string; revision_instructions?: string | null };
+export type Version = { id: string; version: number; evaluation: Evaluation; created_at: string; revision_instructions?: string | null; approved_at?: string | null; evaluation_approved_at?: string | null };
 export type Source = {
   source: { id: string; url: string; title: string; publisher: string; retrieved_at: string; published_at: string | null; author: string | null; source_type: string; credibility_indicators?: string[] };
   passages: { id: string; text: string }[];

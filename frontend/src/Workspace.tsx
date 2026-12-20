@@ -12,7 +12,7 @@ import { Evidence } from "./features/Evidence";
 import { cost, date } from "./features/History";
 import { useRunStream } from "./features/stream";
 import { usePreferences } from "./stores/preferences";
-import { modalStatuses, researchTitle, type Run } from "./types";
+import { evaluationStatus, modalStatuses, researchTitle, type Run } from "./types";
 import { ResearchActions } from "./components/ResearchActions";
 
 const Reports = lazy(() => import("./features/Reports").then((module) => ({ default: module.Reports })));
@@ -48,8 +48,9 @@ export function Workspace() {
   if (query.isPending) return <Skeleton label="Loading research session" />;
   if (query.isError && !run) return <ErrorState message={query.error.message} retry={() => void query.refetch()} />;
   if (!run) return <ErrorState message="This research session is unavailable." />;
+  const displayStage = run.status === "completed" && run.latest_report_approved_at ? "Report approved" : run.status === "completed" && run.latest_evaluation_approved_at ? "Evaluation approved" : stageName(run.stage);
   return <>
-    <PageHeading eyebrow="Research session" title={researchTitle(run)} description={run.title ? run.topic + " · " + stageName(run.stage) : stageName(run.stage)}
+    <PageHeading eyebrow="Research session" title={researchTitle(run)} description={run.title ? run.topic + " · " + displayStage : displayStage}
       actions={<div className="actions">
         <ResearchActions run={run} labeled />
         <IconButton label={context ? "Collapse research context" : "Expand research context"} onClick={() => setContext({ context: !context })}>{context ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}</IconButton>
@@ -79,14 +80,15 @@ export function Workspace() {
       {context && <aside className="session-context stack" aria-label="Research context"><section className="panel">
         <h2>Session details</h2>
         <dl className="detail-list">
-          <div><dt>Stage</dt><dd>{stageName(run.stage)}</dd></div><div><dt>Model profile</dt><dd>{run.model_profile ?? "Unavailable"}</dd></div>
+          <div><dt>Stage</dt><dd>{displayStage}</dd></div><div><dt>Model profile</dt><dd>{run.model_profile ?? "Unavailable"}</dd></div>
           <div><dt>Research round</dt><dd>{run.progress?.iteration ?? "—"}</dd></div><div><dt>Sources recorded</dt><dd>{run.progress?.source_count ?? run.evaluation?.source_count ?? "—"}</dd></div>
           <div><dt>Execution time</dt><dd>{duration(run.usage?.seconds)}</dd></div><div><dt>Estimated model cost</dt><dd>{cost(run.usage)}</dd></div>
           {run.limits && <><div><dt>Token budget</dt><dd>{run.limits.max_tokens.toLocaleString()}</dd></div><div><dt>Search budget</dt><dd>{run.limits.tool_calls}</dd></div></>}
         </dl>
       </section>
       <section className="panel"><h2>Review and evidence</h2>
-        {run.evaluation && <><Status value={run.evaluation.needs_review ? "needs_review" : "report_ready"} /><p className="muted mt-3">{Math.round(run.evaluation.citation_coverage * 100)}% verified citation coverage</p></>}
+        {run.report_available && <><p className="muted">Report review · <Status value={run.latest_report_approved_at ? "approved" : "pending_approval"} /></p><p className="muted mt-3">Evaluation review · <Status value={run.latest_evaluation_approved_at ? "approved" : "pending_approval"} /></p></>}
+        {run.evaluation && <><p className="muted mt-3">AI quality · <Status value={evaluationStatus(run.evaluation, run.latest_evaluation_approved_at)} /></p><p className="muted mt-3">{Math.round(run.evaluation.citation_coverage * 100)}% verified citation coverage</p></>}
         <Link to={"?tab=sources"}>Inspect evidence</Link>
         {run.report_available && <Link className="context-link" to="?tab=report">Read report</Link>}
       </section></aside>}

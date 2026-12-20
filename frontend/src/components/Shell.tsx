@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Suspense, useEffect, useState, type CSSProperties } from "react";
 import { accountKey, api, post, runsKey } from "../api";
 import { usePreferences } from "../stores/preferences";
-import { researchTitle, type Run } from "../types";
+import { researchTitle, type Account, type Run } from "../types";
 import { Button, IconButton, Skeleton } from "./ui";
 import { ResearchActions } from "./ResearchActions";
 
@@ -20,7 +20,8 @@ const nav = [
   { path: "/settings/models", label: "Model settings", icon: SlidersHorizontal },
   { path: "/settings", label: "Settings", icon: Settings2 },
 ];
-export function Shell({ username }: { username: string }) {
+export function Shell({ account }: { account: Account }) {
+  const { username, photo } = account;
   const cache = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
@@ -34,7 +35,14 @@ export function Shell({ username }: { username: string }) {
     size.addEventListener("change", update);
     return () => size.removeEventListener("change", update);
   }, []);
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileOpen(false); };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [mobileOpen]);
   const expanded = mobile ? mobileOpen : sidebar;
+  const toggleSidebar = () => mobile ? setMobileOpen(!mobileOpen) : set({ sidebar: !sidebar });
   const resize = (width: number) => set({ sidebarWidth: Math.max(190, Math.min(420, width)) });
   const closeOnMobile = () => { if (mobile) setMobileOpen(false); };
   const recent = useQuery({ queryKey: [...runsKey, "recent"], queryFn: () => api<Run[]>("/research?limit=5") });
@@ -51,17 +59,18 @@ export function Shell({ username }: { username: string }) {
     } catch (problem) { toast.error((problem as Error).message); }
     finally { setSigningOut(false); }
   }
-  const userMenu = <Dropdown.Root><Dropdown.Trigger asChild><button className="avatar" aria-label="Account menu">{username.slice(0, 2).toUpperCase()}</button></Dropdown.Trigger>
+  const userMenu = <Dropdown.Root><Dropdown.Trigger asChild><button className="avatar" aria-label="Account menu">{photo ? <img src={photo} alt="" /> : username.slice(0, 2).toUpperCase()}</button></Dropdown.Trigger>
     <Dropdown.Portal><Dropdown.Content className="dropdown" align="end" sideOffset={9}><Dropdown.Label>{username}</Dropdown.Label>
-      <Dropdown.Item asChild><Link to="/settings"><Settings2 size={15} />Settings</Link></Dropdown.Item>
+      <Dropdown.Item asChild><Link to="/settings"><Settings2 size={15} />Profile settings</Link></Dropdown.Item>
       <Dropdown.Item disabled={signingOut} onSelect={() => void logout("/register")}><UserPlus size={15} />Create another account</Dropdown.Item>
       <Dropdown.Item onSelect={() => void logout()}><LogOut size={15} />Sign out</Dropdown.Item>
     </Dropdown.Content></Dropdown.Portal></Dropdown.Root>;
-  return <div className={"shell " + (expanded ? "sidebar-open" : "sidebar-closed")} style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties} onKeyDown={(event) => { if (event.key === "Escape") setMobileOpen(false); }}>
+  return <div className={"shell " + (expanded ? "sidebar-open" : "sidebar-closed")} style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
     <a className="skip-link" href="#workspace">Skip to workspace</a>
     {mobileOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={closeOnMobile} />}
-    <aside className="sidebar" aria-label="Workspace navigation">
-      <Link className="brand" to="/" onClick={closeOnMobile}><span className="brand-icon"><FlaskConical size={17} /></span><span>Research <strong>Workbench</strong></span></Link>
+    <aside id="workspace-sidebar" className="sidebar" aria-label="Workspace navigation">
+      <div className="sidebar-brand-row"><Link className="brand" to="/" onClick={closeOnMobile}><span className="brand-icon"><FlaskConical size={17} /></span><span>Research <strong>Workbench</strong></span></Link>
+        <IconButton label="Hide sidebar" onClick={toggleSidebar}><PanelLeftClose size={19} /></IconButton></div>
       <Button asChild className="new-button"><Link to="/new" onClick={closeOnMobile}><Plus size={18} /><span>New research</span></Link></Button>
       <nav aria-label="Workspace" className="nav-list">{nav.map(({ path, label, icon: Icon }) => <NavLink end key={path} to={path} title={label}
         onClick={closeOnMobile}><Icon size={17} /><span>{label}</span></NavLink>)}</nav>
@@ -80,7 +89,7 @@ export function Shell({ username }: { username: string }) {
         }
       }} />}
     <div className="body">
-      <header className="topbar"><div className="actions"><IconButton label={expanded ? "Collapse navigation" : "Expand navigation"} aria-expanded={expanded} onClick={() => mobile ? setMobileOpen(!mobileOpen) : set({ sidebar: !sidebar })}>{expanded ? <PanelLeftClose size={19} /> : <PanelLeftOpen size={19} />}</IconButton>
+      <header className="topbar"><div className="actions">{!expanded && <IconButton label="Expand navigation" aria-controls="workspace-sidebar" aria-expanded={false} onClick={toggleSidebar}><PanelLeftOpen size={19} /></IconButton>}
         <nav aria-label="Breadcrumb" className="breadcrumbs"><Link to="/">Workspace</Link><ChevronRight size={14} /><span aria-current="page">{title}</span></nav></div>
         <div className="actions"><IconButton label={dark ? "Switch to light theme" : "Switch to dark theme"} onClick={() => set({ theme: dark ? "light" : "dark" })}>{dark ? <Sun size={18} /> : <Moon size={18} />}</IconButton>
           <IconButton label="Open settings" onClick={() => navigate("/settings")}><Settings2 size={18} /></IconButton>{userMenu}

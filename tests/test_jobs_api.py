@@ -1,7 +1,9 @@
+from io import BytesIO
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -13,7 +15,7 @@ from research_and_analyst.database.db_config import (
     initialize_database,
     sqlite_checkpointer,
 )
-from research_and_analyst.database.models import Base, ResearchJob, ResearchRun
+from research_and_analyst.database.models import Base, ResearchJob, ResearchRun, User
 from research_and_analyst.workers.execution import execute_locked
 
 
@@ -121,11 +123,19 @@ def test_api_jwt_refresh_and_research_ownership():
     engine.dispose()
 
 
-def test_existing_sqlite_database_can_add_research_titles(tmp_path):
+def test_existing_sqlite_database_can_add_research_titles_and_profile(tmp_path):
     settings = Settings(data_dir=tmp_path)
     sessions = initialize_database(settings)
     with sessions.kw["bind"].begin() as connection:
         connection.exec_driver_sql("ALTER TABLE research_runs DROP COLUMN title")
+        connection.exec_driver_sql("ALTER TABLE users DROP COLUMN email")
+        connection.exec_driver_sql("ALTER TABLE users DROP COLUMN photo")
+        connection.exec_driver_sql(
+            "ALTER TABLE report_versions DROP COLUMN approved_at"
+        )
+        connection.exec_driver_sql(
+            "ALTER TABLE report_versions DROP COLUMN evaluation_approved_at"
+        )
         connection.exec_driver_sql(
             "INSERT INTO users (id, username, password) VALUES (1, 'legacy', 'unused')"
         )
@@ -137,7 +147,77 @@ def test_existing_sqlite_database_can_add_research_titles(tmp_path):
         run = db.get(ResearchRun, "legacy-run")
         assert run.topic == "Original question"
         assert run.title is None
+        assert run.approved_report_count == 0 and run.latest_report_approved_at is None
+        assert run.latest_evaluation_approved_at is None
+        user = db.get(User, 1)
+        assert user.username == "legacy"
+        assert user.email is None and user.photo is None
     reopened.kw["bind"].dispose()
+
+
+def test_optional_profile_email_and_photo(tmp_path):
+    settings = Settings(
+        data_dir=tmp_path, jwt_secret="a-local-test-key-with-more-than-32-characters"
+    )
+    sessions = initialize_database(settings)
+    app = create_app(settings, sessions=sessions, publisher=lambda _: None)
+    with TestClient(app) as owner, TestClient(app) as other:
+        assert (
+            other.patch("/api/v1/auth/me", json={"email": "a@example.com"}).status_code
+            == 401
+        )
+        response = owner.post(
+            "/api/v1/auth/register",
+            json={
+                "username": "profile-owner",
+                "password": "testing-password",
+                "email": "owner@example.com",
+            },
+        )
+        assert response.status_code == 201
+        assert response.json()["email"] == "owner@example.com"
+        register(other, "profile-other")
+        assert other.get("/api/v1/auth/me").json()["email"] is None
+        assert (
+            owner.patch("/api/v1/auth/me", json={"email": "invalid"}).status_code == 422
+        )
+        assert (
+            owner.patch(
+                "/api/v1/auth/me", json={"email": "updated@example.com"}
+            ).json()["email"]
+            == "updated@example.com"
+        )
+        image = BytesIO()
+        Image.new("RGB", (400, 300), "blue").save(image, format="PNG")
+        response = owner.put(
+            "/api/v1/auth/me/photo",
+            files={"photo": ("avatar.png", image.getvalue(), "image/png")},
+        )
+        assert response.status_code == 200, response.text
+        photo = response.json()["photo"]
+        assert photo.startswith("data:image/jpeg;base64,")
+        assert (
+            owner.put(
+                "/api/v1/auth/me/photo",
+                files={"photo": ("fake.png", b"not an image", "image/png")},
+            ).status_code
+            == 422
+        )
+        assert owner.get("/api/v1/auth/me").json()["photo"] == photo
+        assert other.get("/api/v1/auth/me").json()["photo"] is None
+        owner.post("/api/v1/auth/logout")
+        assert (
+            owner.post(
+                "/api/v1/auth/login",
+                json={"username": "profile-owner", "password": "testing-password"},
+            ).json()["photo"]
+            == photo
+        )
+        assert owner.delete("/api/v1/auth/me/photo").json()["photo"] is None
+        assert (
+            owner.patch("/api/v1/auth/me", json={"email": ""}).json()["email"] is None
+        )
+    sessions.kw["bind"].dispose()
 
 
 def test_job_interrupt_resume_duplicate_delivery_and_versions_on_sqlite(tmp_path):
@@ -225,8 +305,48 @@ def test_job_interrupt_resume_duplicate_delivery_and_versions_on_sqlite(tmp_path
         assert client.get(path + "/sources").json()
         versions = client.get(path + "/reports").json()
         assert len(versions) == 1
+        first_approval = path + "/reports/" + versions[0]["id"] + "/approval"
+        evaluation_approval = (
+            path + "/reports/" + versions[0]["id"] + "/evaluation-approval"
+        )
+        assert versions[0]["approved_at"] is None
         markdown = client.get(path + "/reports/" + versions[0]["id"] + "/md")
         assert "Only municipal bus service" in markdown.text
+        with TestClient(app) as other:
+            register(other, "approval-other")
+            assert other.put(first_approval).status_code == 404
+            assert other.put(evaluation_approval).status_code == 404
+        evaluated = client.put(evaluation_approval).json()
+        assert evaluated["latest_evaluation_approved_at"]
+        assert evaluated["latest_report_approved_at"] is None
+        assert evaluated["evaluation"] == status["evaluation"]
+        assert (
+            client.delete(evaluation_approval).json()["latest_evaluation_approved_at"]
+            is None
+        )
+        assert client.put(evaluation_approval).json()["latest_evaluation_approved_at"]
+        approved = client.put(first_approval).json()
+        assert approved["latest_report_approved_at"]
+        assert approved["approved_report_count"] == 1
+        assert approved["evaluation"] == status["evaluation"]
+        assert (
+            client.put(first_approval).json()["latest_report_approved_at"]
+            == approved["latest_report_approved_at"]
+        )
+        assert (
+            len(
+                client.get(
+                    "/api/v1/research?collection=reports&report_approval=approved"
+                ).json()
+            )
+            == 1
+        )
+        assert (
+            client.get(
+                "/api/v1/research?collection=reports&report_approval=pending"
+            ).json()
+            == []
+        )
         revision = client.post(
             path + "/revisions", json={"feedback": "Clarify transit comparisons"}
         )
@@ -247,6 +367,27 @@ def test_job_interrupt_resume_duplicate_delivery_and_versions_on_sqlite(tmp_path
         assert len(versions) == 2
         assert versions[0]["revision_instructions"] == "Clarify transit comparisons"
         assert versions[1]["revision_instructions"] is None
+        assert versions[0]["approved_at"] is None
+        assert versions[1]["approved_at"]
+        assert versions[0]["evaluation_approved_at"] is None
+        assert versions[1]["evaluation_approved_at"]
+        assert client.get(path).json()["latest_report_approved_at"] is None
+        assert client.get(path).json()["latest_approved_report_id"] == versions[1]["id"]
+        assert (
+            len(
+                client.get(
+                    "/api/v1/research?collection=reports&report_approval=pending"
+                ).json()
+            )
+            == 1
+        )
+        assert client.delete(first_approval).json()["approved_report_count"] == 0
+        assert (
+            client.get(
+                "/api/v1/research?collection=reports&report_approval=approved"
+            ).json()
+            == []
+        )
         with sessions() as db:
             assert db.get(ResearchRun, run_id).status == "completed"
             assert all(

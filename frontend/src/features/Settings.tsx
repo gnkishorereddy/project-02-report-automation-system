@@ -1,16 +1,61 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 import { accountKey, api, configKey } from "../api";
 import { Button, ErrorState, PageHeading, Skeleton } from "../components/ui";
 import { usePreferences } from "../stores/preferences";
-import { modes, type Configuration, type Mode } from "../types";
+import { modes, type Account, type Configuration, type Mode } from "../types";
+
+function ProfileSettings({ account }: { account: Account }) {
+  const cache = useQueryClient();
+  const [email, setEmail] = useState(account.email ?? "");
+  const [error, setError] = useState("");
+  const update = useMutation({
+    mutationFn: (action: { email: string } | { photo: File } | { remove: true }) => {
+      if ("email" in action) return api<Account>("/auth/me", { method: "PATCH", body: JSON.stringify({ email: action.email }) });
+      if ("remove" in action) return api<Account>("/auth/me/photo", { method: "DELETE" });
+      const body = new FormData();
+      body.append("photo", action.photo);
+      return api<Account>("/auth/me/photo", { method: "PUT", body });
+    },
+    onSuccess: (data, action) => {
+      cache.setQueryData(accountKey, data);
+      if ("email" in action) setEmail(data.email ?? "");
+      toast.success("Profile updated");
+    },
+    onError: (problem) => setError(problem.message),
+  });
+  return <section className="panel preferences profile-settings">
+    <h2>Profile</h2>
+    <div className="profile-photo-row">
+      <div className="avatar profile-avatar">{account.photo ? <img src={account.photo} alt="Profile photo" /> : account.username.slice(0, 2).toUpperCase()}</div>
+      <div className="stack"><label>Profile photo<input type="file" accept="image/jpeg,image/png,image/webp" disabled={update.isPending} onChange={(event) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file) return;
+        setError("");
+        if (file.size > 5 * 1024 * 1024) { setError("Profile photo must be 5 MB or smaller."); return; }
+        update.mutate({ photo: file });
+      }} /></label>
+        <small>JPEG, PNG or WebP, up to 5 MB.</small>
+        {account.photo && <div><Button variant="outline" disabled={update.isPending} onClick={() => { setError(""); update.mutate({ remove: true }); }}>Remove photo</Button></div>}
+      </div>
+    </div>
+    <form className="stack" onSubmit={(event) => { event.preventDefault(); setError(""); update.mutate({ email: email.trim() }); }}>
+      <label>Username<input readOnly value={account.username} /></label>
+      <label>Email address (optional)<input type="email" maxLength={254} autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} disabled={update.isPending} /></label>
+      <div><Button type="submit" disabled={update.isPending || email.trim() === (account.email ?? "")}>Save profile</Button></div>
+    </form>
+    {update.isPending && <p role="status">Updating profile…</p>}
+    {error && <ErrorState message={error} />}
+  </section>;
+}
 
 export function Settings({ models = false }: { models?: boolean }) {
   const preferences = usePreferences();
   const [draft, setDraft] = useState(preferences);
   const config = useQuery({ queryKey: configKey, queryFn: () => api<Configuration>("/config") });
-  const account = useQuery({ queryKey: accountKey, queryFn: () => api<{ username: string }>("/auth/me") });
+  const account = useQuery({ queryKey: accountKey, queryFn: () => api<Account>("/auth/me") });
   const limits = config.data?.modes[draft.mode];
   const profiles = config.data?.profiles ?? [];
   const defaultProfile = profiles.find((profile) => profile.id === config.data?.default_profile);
@@ -27,8 +72,9 @@ export function Settings({ models = false }: { models?: boolean }) {
     <PageHeading eyebrow="Workspace" title={models ? "Model settings" : "Settings"} description={models ? "Configure default model selection and research budgets for this browser." : "Manage appearance and defaults for new research sessions."} />
     {config.isError && <ErrorState message={config.error.message} retry={() => void config.refetch()} />}
     {config.isPending && <Skeleton />}
+    {!models && account.data && <ProfileSettings key={account.data.username} account={account.data} />}
     <form className="panel preferences" onSubmit={save}>
-      {!models && <section><h2>Profile and appearance</h2><label>Username<input readOnly value={account.data?.username ?? ""} /></label>
+      {!models && <section><h2>Appearance</h2>
         <label>Theme<select value={draft.theme} onChange={(event) => setDraft({ ...draft, theme: event.target.value as typeof draft.theme })}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       </section>}
       <section><h2>Research defaults</h2><div className="form-grid">

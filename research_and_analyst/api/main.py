@@ -86,6 +86,18 @@ def create_app(
                 {"detail": "Documents must be smaller than 4 MB."}, status_code=413
             )
         elif (
+            request.url.path == "/api/v1/auth/me/photo"
+            and request.method == "PUT"
+            and (
+                not length.isdecimal()
+                or len(length) > 8
+                or int(length) > 5 * 1024 * 1024 + 65536
+            )
+        ):
+            response = JSONResponse(
+                {"detail": "Profile photo must be 5 MB or smaller."}, status_code=413
+            )
+        elif (
             request.method in {"POST", "PATCH", "PUT", "DELETE"}
             and origin
             and origin != str(request.base_url).rstrip("/")

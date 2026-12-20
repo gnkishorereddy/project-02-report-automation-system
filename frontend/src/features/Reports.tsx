@@ -2,13 +2,14 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownToLine, Copy, Maximize2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import { api, runKey, runsKey } from "../api";
 import { Busy, Button, Confirm, Empty, ErrorState, IconButton, Skeleton, Status } from "../components/ui";
-import { activeStatuses, type Run, type Version } from "../types";
+import { ReportReview } from "../components/ReportReview";
+import { activeStatuses, evaluationStatus, type Run, type Version } from "../types";
 import { stageName } from "./Activity";
 import { getSources } from "./Evidence";
 import { remarkCitations, reportIndex } from "./reportMarkdown";
@@ -38,9 +39,18 @@ export function Reports({ run, busy, revisionError, revise, onEvidence }: {
 }) {
   const base = "/research/" + run.id;
   const cache = useQueryClient();
+  const [params, setParams] = useSearchParams();
   const list = useQuery({ queryKey: ["reports", run.id, run.report_count], queryFn: () => api<Version[]>(base + "/reports"), placeholderData: keepPreviousData });
   const sources = useQuery({ queryKey: ["sources", run.id, run.progress?.source_count], queryFn: ({ signal }) => getSources(run.id, signal) });
-  const [selected, setSelected] = useState("");
+  const selected = params.get("version") ?? "";
+  function setSelected(id: string) {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (id) next.set("version", id);
+      else next.delete("version");
+      return next;
+    }, { replace: true });
+  }
   const [compare, setCompare] = useState("");
   const [full, setFull] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -86,12 +96,14 @@ export function Reports({ run, busy, revisionError, revise, onEvidence }: {
       </form>}
     </section>}
     <section className="panel report-controls">
-      <div className="spread"><h2>Report versions</h2><Status value={version.evaluation.needs_review ? "needs_review" : "report_ready"} /></div>
+      <div className="spread"><h2>Report versions</h2><Status value={version.approved_at ? "approved" : "pending_approval"} /></div>
       <div className="filter-row">
         <label>Version<select value={version.id} onChange={(event) => { setSelected(event.target.value); if (compare === event.target.value) setCompare(""); }}>{versions.map((item) => <option key={item.id} value={item.id}>Version {item.version}</option>)}</select></label>
         {versions.length > 1 && <label>Compare with<select value={compare} onChange={(event) => setCompare(event.target.value)}><option value="">Single report</option>{versions.filter((item) => item.id !== version.id).map((item) => <option key={item.id} value={item.id}>Version {item.version}</option>)}</select></label>}
       </div>
       {version.revision_instructions && <div className="notice"><div><strong>Requested instructions for Version {version.version}</strong><p>{version.revision_instructions}</p></div></div>}
+      <ReportReview key={version.id} runId={run.id} version={version} disabled={!version.approved_at && !text.data} />
+      <p className="muted">AI evaluation · <Status value={evaluationStatus(version.evaluation, version.evaluation_approved_at)} /> · {Math.round(version.evaluation.citation_coverage * 100)}% verified citation coverage</p>
       <div className="actions">{["md", "pdf", "docx"].map((extension) => <Button variant="outline" asChild key={extension}><a href={"/api/v1" + base + "/reports/" + version.id + "/" + extension}><ArrowDownToLine size={15} />{extension.toUpperCase()}</a></Button>)}
         {priorVersion && <Button variant="outline" onClick={() => setCompare(priorVersion.id)}>Compare with previous version</Button>}
         <IconButton label="Copy report Markdown" disabled={!text.data} onClick={() => void navigator.clipboard.writeText(text.data ?? "").then(() => toast.success("Report copied")).catch(() => toast.error("Clipboard unavailable"))}><Copy size={17} /></IconButton>
