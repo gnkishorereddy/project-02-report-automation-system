@@ -40,8 +40,19 @@ test("real login, configuration, approval, evidence and final download", async (
   await expect(page.getByRole("img", { name: "Profile photo" })).not.toBeVisible();
   await page.getByRole("navigation", { name: "Workspace", exact: true }).getByRole("link", { name: "Research history" }).click();
   await page.getByRole("main").getByRole("link", { name: "New research" }).click();
+  await page.evaluate(() => {
+    const key = "research-workbench-ui";
+    const saved = JSON.parse(localStorage.getItem(key) ?? '{"state":{},"version":0}');
+    saved.state.cost = 1;
+    localStorage.setItem(key, JSON.stringify(saved));
+  });
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Start research" })).toBeDisabled();
+  await page.getByRole("button", { name: "Clear cost budget" }).click();
+  await expect(page.getByRole("button", { name: "Start research" })).toBeEnabled();
   await page.getByLabel("Research question").fill("Compare public transit");
   await page.getByRole("button", { name: "Advanced configuration" }).click();
+  await expect(page.getByLabel("Estimated model budget (USD, optional)")).toHaveAttribute("readonly", "");
   await page.getByLabel("Analysts").fill("2");
   await page.getByLabel("Max research rounds").fill("1");
   await page.screenshot({ path: testInfo.outputPath("desktop-composer.png"), fullPage: true });

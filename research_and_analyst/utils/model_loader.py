@@ -75,6 +75,23 @@ class ModelLoader:
                 self._models[name] = self._build(name)
             return self._models[name]
 
+    def has_research_pricing(self, profile: str | None = None) -> bool:
+        """Check pricing for all model profiles and fallbacks used by a research run."""
+        profiles = set(self.catalog.agent_models.values())
+        profiles.add(self.profile_for(profile=profile))
+        for name in list(profiles):
+            fallback = self.catalog.llm[name].fallback
+            if fallback:
+                profiles.add(fallback)
+        for name in profiles:
+            model = self.catalog.llm[name]
+            if (
+                model.input_usd_per_million is None
+                or model.output_usd_per_million is None
+            ):
+                return False
+        return True
+
     def _build(self, name: str) -> BaseChatModel:
         """Construct the configured LangChain chat model with provider-specific credentials."""
         config = self.catalog.llm[name]

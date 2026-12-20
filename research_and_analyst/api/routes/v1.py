@@ -198,6 +198,7 @@ def configuration(request: Request, user: ApiUser):
                 "request_token_limit": model.request_token_limit,
                 "tokens_per_minute": model.tokens_per_minute,
                 "requests_per_minute": model.requests_per_minute,
+                "cost_budget_supported": loader.has_research_pricing(name),
             }
             for name, model in loader.catalog.llm.items()
             if model.structured_output

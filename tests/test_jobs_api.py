@@ -123,6 +123,44 @@ def test_api_jwt_refresh_and_research_ownership():
     engine.dispose()
 
 
+def test_cost_budget_requires_pricing_but_research_can_start_without_it(tmp_path):
+    config_path = tmp_path / "models.yaml"
+    config_path.write_text(
+        "llm:\n  unpriced:\n    provider: groq\n    model_name: example-unpriced\n"
+        "  priced:\n    provider: openai\n    model_name: example-priced\n"
+        "    input_usd_per_million: 1\n    output_usd_per_million: 2\n",
+        encoding="utf-8",
+    )
+    settings = Settings(
+        config_path=config_path,
+        data_dir=tmp_path,
+        llm_provider="unpriced",
+        jwt_secret="a-local-test-key-with-more-than-32-characters",
+    )
+    sessions = initialize_database(settings)
+    app = create_app(settings, sessions=sessions, publisher=lambda _: None)
+    with TestClient(app) as client:
+        register(client, "budget-owner")
+        profiles = {
+            item["id"]: item for item in client.get("/api/v1/config").json()["profiles"]
+        }
+        assert not profiles["unpriced"]["cost_budget_supported"]
+        assert profiles["priced"]["cost_budget_supported"]
+        data = {"topic": "Transit", "mode": "quick"}
+        response = client.post("/api/v1/research", json=data | {"max_cost_usd": 1})
+        assert response.status_code == 422
+        assert "Clear the optional USD cost budget" in response.json()["detail"]
+        assert client.post("/api/v1/research", json=data).status_code == 202
+        assert (
+            client.post(
+                "/api/v1/research",
+                json=data | {"model_profile": "priced", "max_cost_usd": 1},
+            ).status_code
+            == 202
+        )
+    sessions.kw["bind"].dispose()
+
+
 def test_existing_sqlite_database_can_add_research_titles_and_profile(tmp_path):
     settings = Settings(data_dir=tmp_path)
     sessions = initialize_database(settings)

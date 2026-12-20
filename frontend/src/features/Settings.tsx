@@ -59,8 +59,12 @@ export function Settings({ models = false }: { models?: boolean }) {
   const limits = config.data?.modes[draft.mode];
   const profiles = config.data?.profiles ?? [];
   const defaultProfile = profiles.find((profile) => profile.id === config.data?.default_profile);
+  const selectedProfile = profiles.find((profile) => profile.id === draft.profile) ?? defaultProfile;
+  const costSupported = selectedProfile?.cost_budget_supported !== false;
+  const invalidCostBudget = !costSupported && draft.cost !== "";
   function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (invalidCostBudget) return;
     const { theme, mode, profile, iterations, tokens, cost, seconds, instructions } = draft;
     preferences.set({ theme, mode, profile, iterations, tokens, cost, seconds, instructions });
     toast.success("Preferences saved");
@@ -84,9 +88,10 @@ export function Settings({ models = false }: { models?: boolean }) {
         {number("iterations", "Max research rounds", 1, limits?.iterations)}
         {number("seconds", "Time budget (seconds)", 15, limits?.timeout_seconds)}
         {number("tokens", "Token budget", 4000, limits?.max_tokens)}
-        {number("cost", "Estimated model budget (USD)", 0.001, limits?.max_cost_usd ?? undefined, 0.001)}
+        {costSupported ? number("cost", "Estimated model budget (USD, optional)", 0.001, limits?.max_cost_usd ?? undefined, 0.001)
+          : <label>Estimated model budget (USD, optional)<input type="number" readOnly value={draft.cost} placeholder="Pricing unavailable" /><small>Cost budgets require configured model pricing.</small>{invalidCostBudget && <Button variant="outline" onClick={() => setDraft({ ...draft, cost: "" })}>Clear cost budget</Button>}</label>}
       </div><label>Default research instructions<textarea rows={3} maxLength={2000} value={draft.instructions} onChange={(event) => setDraft({ ...draft, instructions: event.target.value })} /></label></section>
-      <div><Button type="submit">Save preferences</Button><p className="muted mt-3">Preferences are saved in this browser. Model credentials are managed by the server operator.</p></div>
+      <div><Button type="submit" disabled={invalidCostBudget}>Save preferences</Button><p className="muted mt-3">Preferences are saved in this browser. Model credentials are managed by the server operator.</p></div>
     </form>
   </>;
 }

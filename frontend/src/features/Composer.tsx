@@ -53,6 +53,8 @@ export function Composer() {
   const profiles = config.data?.profiles ?? [];
   const defaultProfile = profiles.find((profile) => profile.id === config.data?.default_profile);
   const selectedProfile = profiles.find((profile) => profile.id === form.watch("model_profile")) ?? defaultProfile;
+  const costSupported = selectedProfile?.cost_budget_supported !== false;
+  const invalidCostBudget = !costSupported && form.watch("max_cost_usd") !== "";
   const create = useMutation({ mutationFn: (draft: Draft) => {
     const numericOptions = Object.fromEntries(numeric.map((key) => [key, optionalNumber(draft[key])]));
     return post<Run>("/research", { topic: draft.topic, instructions: draft.instructions, mode: draft.mode,
@@ -67,7 +69,7 @@ export function Composer() {
     <PageHeading eyebrow="Research studio" title="Start a research session" description="Set the question and depth. Review the proposed plan before the analysts start." />
     <div className="composer-layout">
       <div>
-        <form className="panel composer" onSubmit={form.handleSubmit((data) => create.mutate(data))}>
+        <form className="panel composer" onSubmit={form.handleSubmit((data) => { if (!invalidCostBudget) create.mutate(data); })}>
           <label htmlFor="topic">Research question</label>
           <textarea id="topic" rows={4} placeholder="What would you like to investigate?" maxLength={300} aria-invalid={!!form.formState.errors.topic} {...form.register("topic")} />
           {form.formState.errors.topic && <small role="alert">{form.formState.errors.topic.message}</small>}
@@ -82,6 +84,7 @@ export function Composer() {
           </select></label>
           {selectedProfile?.request_token_limit && <small className="muted">Automatic batches up to {selectedProfile.request_token_limit.toLocaleString()} request tokens · {selectedProfile.max_output_tokens?.toLocaleString()} output tokens reserved{selectedProfile.tokens_per_minute ? ` · ${selectedProfile.tokens_per_minute.toLocaleString()} tokens/min` : ""}{selectedProfile.requests_per_minute ? ` · ${selectedProfile.requests_per_minute} requests/min` : ""}</small>}
           {config.isError && <ErrorState message={config.error.message} retry={() => void config.refetch()} />}
+          {invalidCostBudget && <div className="notice"><div className="stack"><span>The selected model has no configured pricing. Clear the optional cost budget and saved default to continue.</span><div><Button variant="outline" onClick={() => { form.setValue("max_cost_usd", ""); preferences.set({ cost: "" }); }}>Clear cost budget</Button></div></div></div>}
           <button type="button" className="settings-disclosure" aria-expanded={advanced} aria-controls="advanced" onClick={() => showAdvanced(!advanced)}><SlidersHorizontal size={16} /> Advanced configuration <ChevronDown size={16} /></button>
           {advanced && <div id="advanced" className="advanced">
             <label>Additional instructions<textarea rows={3} {...form.register("instructions")} /></label>
@@ -90,7 +93,7 @@ export function Composer() {
               <label>Max research rounds<input type="number" min="1" max={limits?.iterations ?? 4} placeholder={String(limits?.iterations ?? "")} {...form.register("iterations")} /></label>
               <label>Time budget (seconds)<input type="number" min="15" max={limits?.timeout_seconds ?? 3600} placeholder={String(limits?.timeout_seconds ?? "")} {...form.register("timeout_seconds")} /></label>
               <label>Token budget<input type="number" min="4000" max={limits?.max_tokens ?? 500000} placeholder={String(limits?.max_tokens ?? "")} {...form.register("max_tokens")} /></label>
-              <label>Estimated model budget (USD)<input type="number" step="0.001" min="0.001" max={limits?.max_cost_usd ?? undefined} placeholder="Requires configured pricing" {...form.register("max_cost_usd")} /></label>
+              <label>Estimated model budget (USD, optional)<input type="number" step="0.001" min="0.001" max={limits?.max_cost_usd ?? undefined} readOnly={!costSupported} placeholder={costSupported ? "No cost limit" : "Pricing unavailable"} {...form.register("max_cost_usd")} />{!costSupported && <small>Cost budgets require configured model pricing.</small>}</label>
               <label>Project<select {...form.register("project_id")}><option value="">Independent research</option>{projects.data?.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
             </div>
             <label>Preferred sources<input maxLength={500} placeholder="Primary studies, official datasets, date ranges" {...form.register("source_preferences")} /></label>
@@ -98,7 +101,7 @@ export function Composer() {
           </div>}
           {create.error && <ErrorState message={create.error.message} />}
           <div className="composer-footer"><span>{limits ? <>{rounds} research {rounds === 1 ? "round" : "rounds"} max · {limits.tool_calls} search calls max</> : "Mode limits load from your workspace"}</span>
-            <Button type="submit" disabled={create.isPending || config.isPending || config.isError}>{create.isPending ? "Starting…" : "Start research"}<ArrowRight size={16} /></Button></div>
+            <Button type="submit" disabled={create.isPending || config.isPending || config.isError || invalidCostBudget}>{create.isPending ? "Starting…" : "Start research"}<ArrowRight size={16} /></Button></div>
         </form>
         <section className="suggestions"><h2>Suggested questions</h2><div>{prompts.map((prompt) => <Button variant="outline" key={prompt} onClick={() => { form.setValue("topic", prompt, { shouldValidate: true }); form.setFocus("topic"); }}>{prompt}<ArrowRight size={14} /></Button>)}</div></section>
       </div>

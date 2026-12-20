@@ -38,7 +38,7 @@ export type Source = {
   passages: { id: string; text: string }[];
 };
 export type Findings = { claims: Claim[]; reviews: Review[]; critique: { missing_questions?: string[]; possible_contradictions?: string[] } };
-export type Configuration = { default_profile: string; profiles: { id: string; provider: string; model: string; context_window?: number; max_output_tokens?: number; request_token_limit?: number; tokens_per_minute?: number | null; requests_per_minute?: number | null }[]; modes: Record<Mode, Limits> };
+export type Configuration = { default_profile: string; profiles: { id: string; provider: string; model: string; context_window?: number; max_output_tokens?: number; request_token_limit?: number; tokens_per_minute?: number | null; requests_per_minute?: number | null; cost_budget_supported?: boolean }[]; modes: Record<Mode, Limits> };
 export type Project = { id: string; name: string };
 export const activeStatuses = new Set<Status>(["pending", "queued", "running"]);
 export const modalStatuses = new Set<Status>(["pending", "queued", "running", "awaiting_feedback"]);

@@ -98,19 +98,10 @@ def validate_model_pricing(settings: Settings, selected_profile: str | None):
             update={"llm_provider": selected_profile or settings.llm_provider}
         )
     )
-    profiles = set(loader.catalog.agent_models.values())
-    profiles.add(loader.profile_for())
-    for name in list(profiles):
-        fallback = loader.catalog.llm[name].fallback
-        if fallback:
-            profiles.add(fallback)
-    for name in profiles:
-        profile = loader.catalog.llm[name]
-        if (
-            profile.input_usd_per_million is None
-            or profile.output_usd_per_million is None
-        ):
-            raise ValueError("Configure model pricing before setting a cost budget.")
+    if not loader.has_research_pricing():
+        raise ValueError(
+            "Model pricing is unavailable. Clear the optional USD cost budget or configure model prices before starting research."
+        )
 
 
 def continue_research(db: Session, run: ResearchRun, approval: Approval):
