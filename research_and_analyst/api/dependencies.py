@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from research_and_analyst.database.models import ReportVersion
 from research_and_analyst.database.repository import owned_run
 
 
@@ -24,6 +25,17 @@ def get_owned_run(db: Session, user_id: int, run_id: UUID | str, *, lock=False):
     if run is None:
         raise HTTPException(404, "Research session not found")
     return run
+
+
+def get_owned_report_version(
+    db: Session, user_id: int, run_id: UUID, version_id: UUID, *, lock=False
+):
+    """Check ownership of both the research session and its requested report version."""
+    run = get_owned_run(db, user_id, run_id, lock=lock)
+    version = db.get(ReportVersion, str(version_id))
+    if not version or version.run_id != run.id:
+        raise HTTPException(404, "Report version not found.")
+    return run, version
 
 
 def queue_job(request: Request, db: Session, job):

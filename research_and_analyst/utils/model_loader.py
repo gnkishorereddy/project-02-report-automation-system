@@ -191,6 +191,7 @@ def input_tokens(role: str, schema: type[BaseModel], payload: dict) -> int:
 @dataclass
 class Budget:
     """Track and enforce shared research resource budgets across workflow nodes."""
+
     limits: Limits
     usage: dict = field(default_factory=dict)
     cancelled: Callable[[], bool] | None = None
@@ -388,6 +389,7 @@ _rate_windows_lock = Lock()
 
 class ModelGateway:
     """Invoke structured LLM responses with budget checks, pacing and retry handling."""
+
     def __init__(self, loader: ModelLoader):
         self.loader = loader
         self._groq_lock = Lock()
@@ -423,13 +425,12 @@ class ModelGateway:
                 key = (profile.provider, profile.model_name)
                 with _rate_windows_lock:
                     window = _rate_windows.setdefault(key, RateWindow())
-            lock = (
-                window.lock
-                if window
-                else self._groq_lock
-                if profile.provider == "groq"
-                else nullcontext()
-            )
+            if window:
+                lock = window.lock
+            elif profile.provider == "groq":
+                lock = self._groq_lock
+            else:
+                lock = nullcontext()
             with lock:
                 model = self.loader.load_llm(profile=name, structured=True)
                 if window:
@@ -476,15 +477,15 @@ class ModelGateway:
                     last_error = exc
                 except Exception as exc:
                     status = getattr(exc, "status_code", None)
-                    if status not in {408, 429, 500, 502, 503, 504} and type(
-                        exc
-                    ).__name__ not in {
+                    retryable_status = status in {408, 429, 500, 502, 503, 504}
+                    retryable_provider_error = type(exc).__name__ in {
                         "APITimeoutError",
                         "APIConnectionError",
                         "ServiceUnavailable",
                         "DeadlineExceeded",
                         "ResourceExhausted",
-                    }:
+                    }
+                    if not retryable_status and not retryable_provider_error:
                         raise
                     last_error = exc
                     if status == 429:

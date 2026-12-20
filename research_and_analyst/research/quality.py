@@ -10,16 +10,17 @@ from research_and_analyst.schemas.research import (
 
 
 def publisher_family(host: str) -> str:
-    # Group common subdomains without treating public suffixes as publishers.
     """Group common publisher subdomains for corroboration checks."""
     parts = host.split(".")
-    return ".".join(
-        parts[-3:]
-        if len(parts) >= 3
+    # Keep a country-specific public suffix together with the publisher name.
+    country_suffix = (
+        len(parts) >= 3
         and len(parts[-1]) == 2
         and parts[-2] in {"co", "gov", "ac", "org", "com"}
-        else parts[-2:]
     )
+    if country_suffix:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
 
 
 def validate_reviews(
@@ -62,16 +63,17 @@ def validate_reviews(
         conflicts = sorted(allowed.intersection(judge.conflicting_ids))
         status = judge.status
         reason = judge.explanation
-        if status is ClaimStatus.SUPPORTED and (not support or conflicts):
-            status = ClaimStatus.CONTRADICTED if conflicts else ClaimStatus.INSUFFICIENT
-            reason = "The cited records do not establish uncontested support."
-        elif (
-            status is ClaimStatus.SUPPORTED
-            and cross_verify
-            and len({publisher_family(by_passage[p]) for p in support}) < 2
-        ):
-            status = ClaimStatus.PARTIAL
-            reason = "Support came from one publisher. Independent corroboration was unavailable."
+        if status is ClaimStatus.SUPPORTED:
+            if not support or conflicts:
+                status = (
+                    ClaimStatus.CONTRADICTED if conflicts else ClaimStatus.INSUFFICIENT
+                )
+                reason = "The cited records do not establish uncontested support."
+            elif cross_verify:
+                publishers = {publisher_family(by_passage[p]) for p in support}
+                if len(publishers) < 2:
+                    status = ClaimStatus.PARTIAL
+                    reason = "Support came from one publisher. Independent corroboration was unavailable."
         elif status is ClaimStatus.CONTRADICTED and not conflicts:
             status = ClaimStatus.INSUFFICIENT
             reason = "The verifier did not provide a valid conflicting citation."
@@ -124,30 +126,32 @@ def render_report(state, outline: ReportOutline | None) -> str:
             f"[{references.setdefault(sid, len(references) + 1)}]" for sid in source_ids
         )
 
+    def verified_claim_line(claim_id: str) -> str:
+        """Format a verified statement and its evidence citations."""
+        statement = single_line(claims[claim_id]["statement"])
+        references = citations(reviews[claim_id]["supporting_ids"])
+        return f"- {statement} {references}"
+
     title = outline.title if outline else state["topic"]
     supported = [
         key
         for key, review in reviews.items()
         if review["status"] == ClaimStatus.SUPPORTED
     ]
-    sections = (
-        [
+    sections = []
+    if outline:
+        sections = [
             (section.title, [key for key in section.claim_ids if key in supported])
             for section in outline.sections
         ]
-        if outline
-        else []
-    )
-    remaining = [
-        key for key in supported if all(key not in keys for _, keys in sections)
-    ]
+    assigned_claims = {key for _, keys in sections for key in keys}
+    remaining = [key for key in supported if key not in assigned_claims]
     if remaining:
         sections.append(("Additional verified findings", remaining))
     sections = [(title, keys) for title, keys in sections if keys]
-    summary = [
-        f"- {single_line(claims[key]['statement'])} {citations(reviews[key]['supporting_ids'])}"
-        for key in supported[:3]
-    ] or ["Available evidence did not establish verified findings."]
+    summary = [verified_claim_line(key) for key in supported[:3]]
+    if not summary:
+        summary = ["Available evidence did not establish verified findings."]
     lines = [
         f"# {single_line(title)}",
         "",
@@ -184,9 +188,7 @@ def render_report(state, outline: ReportOutline | None) -> str:
             lines += ["", f"### {single_line(title)}"]
         for key in fresh:
             emitted.add(key)
-            lines.append(
-                f"- {single_line(claims[key]['statement'])} {citations(reviews[key]['supporting_ids'])}"
-            )
+            lines.append(verified_claim_line(key))
     lines += ["", "## Unresolved contradictions and limitations"]
     for key, review in reviews.items():
         if key not in supported:

@@ -22,6 +22,7 @@ from research_and_analyst.workers.tasks import BackgroundResearch, apply_retenti
 
 class WorkbenchFiles(StaticFiles):
     """Serve the React build and support client-side navigation."""
+
     async def get_response(self, path, scope):
         """Return a static file or the React entry point for an HTML navigation request."""
         try:
@@ -36,6 +37,11 @@ class WorkbenchFiles(StaticFiles):
             ):
                 raise
             return await super().get_response("index.html", scope)
+
+
+def exceeds_upload_limit(length: str, maximum: int) -> bool:
+    """Reject missing, invalid or oversized upload content lengths."""
+    return not length.isdecimal() or len(length) > 8 or int(length) > maximum
 
 
 def create_app(
@@ -88,7 +94,7 @@ def create_app(
         if (
             request.url.path.endswith("/sources/upload")
             and request.method == "POST"
-            and (not length.isdecimal() or len(length) > 8 or int(length) > 4_032_000)
+            and exceeds_upload_limit(length, 4_032_000)
         ):
             response = JSONResponse(
                 {"detail": "Documents must be smaller than 4 MB."}, status_code=413
@@ -96,11 +102,7 @@ def create_app(
         elif (
             request.url.path == "/api/v1/auth/me/photo"
             and request.method == "PUT"
-            and (
-                not length.isdecimal()
-                or len(length) > 8
-                or int(length) > 5 * 1024 * 1024 + 65536
-            )
+            and exceeds_upload_limit(length, 5 * 1024 * 1024 + 65536)
         ):
             response = JSONResponse(
                 {"detail": "Profile photo must be 5 MB or smaller."}, status_code=413

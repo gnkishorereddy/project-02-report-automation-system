@@ -189,78 +189,97 @@ def execute_locked(
                 record_progress(stream, sessions, run_id, job_id, context, trace)
 
         snapshot = graph.get_state(config)
-        result = snapshot.values
-        pause = checkpoint_interrupt(snapshot)
-        status, stage = status_for(pause, result)
-        with sessions.begin() as db:
-            run = lock_run(db, run_id)
-            job = db.get(ResearchJob, job_id)
-            if run.status == "cancelled":
-                job.status = "cancelled"
-                return
-            run.status, run.stage, run.approval = status, stage, pause
-            run.usage, run.evaluation = (
-                context.budget.snapshot(),
-                result.get("evaluation"),
-            )
-            if "reviews" in result:
-                run.findings = {
-                    "claims": result["claims"],
-                    "reviews": result["reviews"],
-                    "critique": result["critique"],
-                }
-            if trace.root:
-                run.usage = run.usage | {"trace_id": str(trace.root.id)}
-            snapshot_evidence(db, run_id, result)
-            if status == "completed" and db.get(ReportVersion, job_id) is None:
-                ReportStorage(settings.report_dir).save(job_id, result["final_report"])
-                run.report_count += 1
-                db.add(
-                    ReportVersion(
-                        id=job_id,
-                        run_id=run_id,
-                        version=run.report_count,
-                        evaluation=result["evaluation"],
-                    )
-                )
-            job.status, job.updated_at = "done", datetime.now(UTC)
+        status = save_research_result(
+            sessions, settings, run_id, job_id, snapshot, context, trace
+        )
+        if status is None:
+            return
         trace.finish(status)
     except Exception as exc:  # noqa: BLE001 - keep durable state after a task failure
-        provider_status = getattr(exc, "status_code", None)
-        credential_error = provider_status in {401, 403} or type(exc).__name__ in {
-            "AuthenticationError", "PermissionDeniedError", "Unauthenticated", "PermissionDenied"
-        }
-        GLOBAL_LOGGER.error(
-            "Research job failed",
-            run_id=run_id,
-            job_id=job_id,
-            error_type=type(exc).__name__,
-        )
-        with sessions.begin() as db:
-            run = lock_run(db, run_id)
-            job = db.get(ResearchJob, job_id)
-            if context:
-                run.usage = context.budget.snapshot()
-            if run.status == "cancelled":
-                job.status = "cancelled"
-            elif (
-                not isinstance(exc, (ResearchLimitError, ValueError))
-                and not credential_error
-                and job.attempts <= settings.job_retries
-            ):
-                job.status, run.status = "pending", "pending"
-                run.error = "A research operation failed. A retry is scheduled."
-            else:
-                job.status, run.status = "failed", "failed"
-                if credential_error:
-                    run.error = "LLM provider rejected the request (authentication or access denied). Check the API key and model permissions in .env, then restart the server and retry."
-                elif isinstance(exc, (ResearchLimitError, ModelRateLimitError)):
-                    run.error = str(exc)
-                else:
-                    run.error = "Research could not finish. Check provider configuration and try again."
-            job.updated_at = datetime.now(UTC)
-            status = run.status
+        status = save_research_failure(sessions, settings, run_id, job_id, exc, context)
         trace.finish(status)
+
+
+def save_research_result(sessions, settings, run_id, job_id, snapshot, context, trace):
+    """Persist the completed or paused workflow and save a new report when needed."""
+    result = snapshot.values
+    pause = checkpoint_interrupt(snapshot)
+    status, stage = status_for(pause, result)
+    with sessions.begin() as db:
+        run = lock_run(db, run_id)
+        job = db.get(ResearchJob, job_id)
+        if run.status == "cancelled":
+            job.status = "cancelled"
+            return None
+        run.status, run.stage, run.approval = status, stage, pause
+        run.usage, run.evaluation = (
+            context.budget.snapshot(),
+            result.get("evaluation"),
+        )
+        if "reviews" in result:
+            run.findings = {
+                "claims": result["claims"],
+                "reviews": result["reviews"],
+                "critique": result["critique"],
+            }
+        if trace.root:
+            run.usage = run.usage | {"trace_id": str(trace.root.id)}
+        snapshot_evidence(db, run_id, result)
+        if status == "completed" and db.get(ReportVersion, job_id) is None:
+            ReportStorage(settings.report_dir).save(job_id, result["final_report"])
+            run.report_count += 1
+            db.add(
+                ReportVersion(
+                    id=job_id,
+                    run_id=run_id,
+                    version=run.report_count,
+                    evaluation=result["evaluation"],
+                )
+            )
+        job.status, job.updated_at = "done", datetime.now(UTC)
+    return status
+
+
+def save_research_failure(sessions, settings, run_id, job_id, exc, context):
+    """Record cancellation, retry eligibility or a terminal research error."""
+    provider_status = getattr(exc, "status_code", None)
+    credential_error = provider_status in {401, 403} or type(exc).__name__ in {
+        "AuthenticationError",
+        "PermissionDeniedError",
+        "Unauthenticated",
+        "PermissionDenied",
+    }
+    GLOBAL_LOGGER.error(
+        "Research job failed",
+        run_id=run_id,
+        job_id=job_id,
+        error_type=type(exc).__name__,
+    )
+    with sessions.begin() as db:
+        run = lock_run(db, run_id)
+        job = db.get(ResearchJob, job_id)
+        if context:
+            run.usage = context.budget.snapshot()
+        if run.status == "cancelled":
+            job.status = "cancelled"
+        elif (
+            not isinstance(exc, (ResearchLimitError, ValueError))
+            and not credential_error
+            and job.attempts <= settings.job_retries
+        ):
+            job.status, run.status = "pending", "pending"
+            run.error = "A research operation failed. A retry is scheduled."
+        else:
+            job.status, run.status = "failed", "failed"
+            if credential_error:
+                run.error = "LLM provider rejected the request (authentication or access denied). Check the API key and model permissions in .env, then restart the server and retry."
+            elif isinstance(exc, (ResearchLimitError, ModelRateLimitError)):
+                run.error = str(exc)
+            else:
+                run.error = "Research could not finish. Check provider configuration and try again."
+        job.updated_at = datetime.now(UTC)
+        status = run.status
+    return status
 
 
 def record_progress(
@@ -288,6 +307,7 @@ def record_progress(
                 progress = dict(run.progress or {})
                 now = datetime.now(UTC).isoformat()
                 trail = progress.get("events", [])
+                activity = delta.get("activity", {})
                 progress["events"] = (
                     trail
                     + [
@@ -296,12 +316,10 @@ def record_progress(
                             "stage": stage,
                             "at": now,
                             "round": progress.get("iteration"),
-                            "analyst": delta.get("activity", {}).get("role"),
-                            "queries": delta.get("activity", {}).get("queries", []),
-                            "sources": delta.get("activity", {}).get("sources"),
-                            "evidence_batches": delta.get("activity", {}).get(
-                                "evidence_batches"
-                            ),
+                            "analyst": activity.get("role"),
+                            "queries": activity.get("queries", []),
+                            "sources": activity.get("sources"),
+                            "evidence_batches": activity.get("evidence_batches"),
                         }
                     ]
                 )[-200:]

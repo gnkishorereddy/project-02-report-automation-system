@@ -38,23 +38,10 @@ def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
         ctx.budget,
     )
     sources = state.get("branch_sources", ctx.supplied_sources)
-    attempted = list(state.get("queries", []))
-    for raw in results.queries[: ctx.budget.limits.queries_per_turn]:
-        query = redact(raw)
-        if query != raw or not ctx.reserve_query(query):
-            continue
-        attempted.append(query)
-        start = monotonic()
-        success = False
-        try:
-            sources = merge_sources(sources, ctx.search.search(query))
-            success = True
-        except Exception as exc:  # noqa: BLE001 - one unavailable search must not discard evidence
-            GLOBAL_LOGGER.warning(
-                "Research search failed", error_type=type(exc).__name__
-            )
-        finally:
-            ctx.budget.record_tool(monotonic() - start, success)
+    previous_queries = state.get("queries", [])
+    queries = results.queries[: ctx.budget.limits.queries_per_turn]
+    sources, attempted = retrieve_sources(queries, sources, previous_queries, ctx)
+
     mode = state.get("branch_mode", "standard")
     selected = select_passages(
         sources,
@@ -99,7 +86,7 @@ def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
         "turn": turn,
         "activity": {
             "role": assignment["role"],
-            "queries": attempted[len(state.get("queries", [])) :],
+            "queries": attempted[len(previous_queries) :],
             "sources": len(sources),
             "evidence_batches": batch_count,
         },
@@ -111,6 +98,28 @@ def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
             "open_questions": list(dict.fromkeys(open_questions))[:6],
         },
     }
+
+
+def retrieve_sources(queries, sources, previous_queries, ctx):
+    """Search new queries, merge unique evidence and record each search outcome."""
+    attempted = list(previous_queries)
+    for raw in queries:
+        query = redact(raw)
+        if query != raw or not ctx.reserve_query(query):
+            continue
+        attempted.append(query)
+        start = monotonic()
+        success = False
+        try:
+            sources = merge_sources(sources, ctx.search.search(query))
+            success = True
+        except Exception as exc:  # noqa: BLE001 - one unavailable search must not discard evidence
+            GLOBAL_LOGGER.warning(
+                "Research search failed", error_type=type(exc).__name__
+            )
+        finally:
+            ctx.budget.record_tool(monotonic() - start, success)
+    return sources, attempted
 
 
 def route_turn(state: AnalystState, runtime: Runtime[ResearchContext]):

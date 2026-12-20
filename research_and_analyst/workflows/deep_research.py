@@ -286,21 +286,22 @@ def critique(state: ResearchState, runtime: Runtime[ResearchContext]):
 def after_critique(state: ResearchState, runtime: Runtime[ResearchContext]):
     """Start another research round when gaps and budgets allow it, otherwise verify claims."""
     limits = runtime.context.budget.limits
-    if (
-        state["critique"]["missing_questions"]
-        and state["iteration"] < limits.iterations
-        and state["usage"].get("tool_calls", 0) < limits.tool_calls
-    ):
-        return "supervise"
-    return "fact_check"
+    if not state["critique"]["missing_questions"]:
+        return "fact_check"
+    if state["iteration"] >= limits.iterations:
+        return "fact_check"
+    if state["usage"].get("tool_calls", 0) >= limits.tool_calls:
+        return "fact_check"
+    return "supervise"
 
 
 def fact_check(state: ResearchState, runtime: Runtime[ResearchContext]):
     """Verify claims against cited passages in bounded batches and validate verdicts."""
     ctx = runtime.context
     passages = {item["id"]: item for item in state["passages"]}
-    adjudications = []
+    verified_reviews = []
     claims = state["claims"]
+    cross_verify = state["mode"] != "quick"
 
     def evidence_for(group):
         return list(
@@ -317,98 +318,101 @@ def fact_check(state: ResearchState, runtime: Runtime[ResearchContext]):
     def fits(group):
         return ctx.model.fits_payload("fact_check", FactCheck, payload(group))
 
-    regular = []
-    oversized = []
+    regular_claims = []
+    oversized_claims = []
     for claim in claims:
-        (regular if fits([claim]) else oversized).append(claim)
+        if fits([claim]):
+            regular_claims.append(claim)
+        else:
+            oversized_claims.append(claim)
 
-    for group in token_batches(regular, fits, maximum=2):
+    for group in token_batches(regular_claims, fits, maximum=2):
         evidence = evidence_for(group)
         reviewed = ctx.model.ask("fact_check", FactCheck, payload(group), ctx.budget)
-        adjudications.extend(
+        verified_reviews.extend(
             validate_reviews(
                 group,
                 reviewed.reviews,
                 evidence,
                 state["sources"],
-                cross_verify=state["mode"] != "quick",
+                cross_verify=cross_verify,
             )
         )
 
-    for claim in oversized:
-        evidence = evidence_for([claim])
-        partial_reviews = []
-
-        def partial_payload(group, claim=claim):
-            return {
-                "claims": [claim | {"evidence_ids": [p["id"] for p in group]}],
-                "passages": group,
-            }
-
-        for group in token_batches(
-            evidence,
-            lambda group: ctx.model.fits_payload(
-                "fact_check", FactCheck, partial_payload(group)
-            ),
-        ):
-            reviewed = ctx.model.ask(
-                "fact_check", FactCheck, partial_payload(group), ctx.budget
-            )
-            partial_reviews.extend(
-                validate_reviews(
-                    [claim],
-                    reviewed.reviews,
-                    group,
-                    state["sources"],
-                    cross_verify=False,
-                )
-            )
-        supporting = list(
-            dict.fromkeys(
-                key for review in partial_reviews for key in review["supporting_ids"]
-            )
-        )[:8]
-        conflicting = list(
-            dict.fromkeys(
-                key for review in partial_reviews for key in review["conflicting_ids"]
-            )
-        )[:8]
-        statuses = {review["status"] for review in partial_reviews}
-        if conflicting:
-            status = ClaimStatus.CONTRADICTED
-        elif supporting and ClaimStatus.SUPPORTED in statuses:
-            status = ClaimStatus.SUPPORTED
-        elif supporting:
-            status = ClaimStatus.PARTIAL
-        elif statuses == {ClaimStatus.UNSUPPORTED}:
-            status = ClaimStatus.UNSUPPORTED
-        else:
-            status = ClaimStatus.INSUFFICIENT
-        combined = ClaimReview(
-            claim_id=claim["id"],
-            status=status,
-            supporting_ids=supporting,
-            conflicting_ids=conflicting,
-            explanation=" ".join(review["explanation"] for review in partial_reviews)[
-                :1400
-            ]
-            or "No evidence assessment was returned.",
-        )
-        adjudications.extend(
-            validate_reviews(
-                [claim],
-                [combined],
-                evidence,
-                state["sources"],
-                cross_verify=state["mode"] != "quick",
+    for claim in oversized_claims:
+        verified_reviews.extend(
+            verify_large_claim(
+                claim, evidence_for([claim]), state["sources"], cross_verify, ctx
             )
         )
 
-    by_claim = {review["claim_id"]: review for review in adjudications}
+    by_claim = {review["claim_id"]: review for review in verified_reviews}
     return {
         "reviews": [by_claim[claim["id"]] for claim in claims],
         "usage": ctx.budget.snapshot(),
     }
+
+
+def verify_large_claim(claim, evidence, sources, cross_verify, ctx):
+    """Verify evidence in smaller batches when a single claim exceeds the model limit."""
+    partial_reviews = []
+
+    def partial_payload(group):
+        return {
+            "claims": [claim | {"evidence_ids": [p["id"] for p in group]}],
+            "passages": group,
+        }
+
+    for group in token_batches(
+        evidence,
+        lambda group: ctx.model.fits_payload(
+            "fact_check", FactCheck, partial_payload(group)
+        ),
+    ):
+        reviewed = ctx.model.ask(
+            "fact_check", FactCheck, partial_payload(group), ctx.budget
+        )
+        partial_reviews.extend(
+            validate_reviews(
+                [claim],
+                reviewed.reviews,
+                group,
+                sources,
+                cross_verify=False,
+            )
+        )
+    supporting = list(
+        dict.fromkeys(
+            key for review in partial_reviews for key in review["supporting_ids"]
+        )
+    )[:8]
+    conflicting = list(
+        dict.fromkeys(
+            key for review in partial_reviews for key in review["conflicting_ids"]
+        )
+    )[:8]
+    statuses = {review["status"] for review in partial_reviews}
+    if conflicting:
+        status = ClaimStatus.CONTRADICTED
+    elif supporting and ClaimStatus.SUPPORTED in statuses:
+        status = ClaimStatus.SUPPORTED
+    elif supporting:
+        status = ClaimStatus.PARTIAL
+    elif statuses == {ClaimStatus.UNSUPPORTED}:
+        status = ClaimStatus.UNSUPPORTED
+    else:
+        status = ClaimStatus.INSUFFICIENT
+    combined = ClaimReview(
+        claim_id=claim["id"],
+        status=status,
+        supporting_ids=supporting,
+        conflicting_ids=conflicting,
+        explanation=" ".join(review["explanation"] for review in partial_reviews)[:1400]
+        or "No evidence assessment was returned.",
+    )
+    return validate_reviews(
+        [claim], [combined], evidence, sources, cross_verify=cross_verify
+    )
 
 
 def findings_approval(state: ResearchState, runtime: Runtime[ResearchContext]):
@@ -439,13 +443,13 @@ def after_findings(state: ResearchState, runtime: Runtime[ResearchContext]):
     limits = runtime.context.budget.limits
     if state.get("rejected"):
         return END
-    if (
-        state.get("feedback") == "research"
-        and state["iteration"] < limits.iterations
-        and state["usage"].get("tool_calls", 0) < limits.tool_calls
-    ):
-        return "supervise"
-    return "write_report"
+    if state.get("feedback") != "research":
+        return "write_report"
+    if state["iteration"] >= limits.iterations:
+        return "write_report"
+    if state["usage"].get("tool_calls", 0) >= limits.tool_calls:
+        return "write_report"
+    return "supervise"
 
 
 def write_report(state: ResearchState, runtime: Runtime[ResearchContext]):

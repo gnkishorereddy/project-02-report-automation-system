@@ -70,23 +70,7 @@ def create_research(
             )
     limits = Limits.model_validate(limits.model_dump() | adjustments)
     if limits.max_cost_usd is not None:
-        loader = ModelLoader(
-            settings.model_copy(
-                update={"llm_provider": request.model_profile or settings.llm_provider}
-            )
-        )
-        profiles = set(loader.catalog.agent_models.values()) | {loader.profile_for()}
-        profiles.update(
-            loader.catalog.llm[name].fallback
-            for name in list(profiles)
-            if loader.catalog.llm[name].fallback
-        )
-        if any(
-            loader.catalog.llm[name].input_usd_per_million is None
-            or loader.catalog.llm[name].output_usd_per_million is None
-            for name in profiles
-        ):
-            raise ValueError("Configure model pricing before setting a cost budget.")
+        validate_model_pricing(settings, request.model_profile)
     instructions = request.instructions
     if request.source_preferences:
         instructions += f"\nPreferred sources: {request.source_preferences}"
@@ -107,6 +91,28 @@ def create_research(
     return run, add_job(db, run, "start")
 
 
+def validate_model_pricing(settings: Settings, selected_profile: str | None):
+    """Require configured prices for every model that can be used by a budgeted run."""
+    loader = ModelLoader(
+        settings.model_copy(
+            update={"llm_provider": selected_profile or settings.llm_provider}
+        )
+    )
+    profiles = set(loader.catalog.agent_models.values())
+    profiles.add(loader.profile_for())
+    for name in list(profiles):
+        fallback = loader.catalog.llm[name].fallback
+        if fallback:
+            profiles.add(fallback)
+    for name in profiles:
+        profile = loader.catalog.llm[name]
+        if (
+            profile.input_usd_per_million is None
+            or profile.output_usd_per_million is None
+        ):
+            raise ValueError("Configure model pricing before setting a cost budget.")
+
+
 def continue_research(db: Session, run: ResearchRun, approval: Approval):
     """Validate human feedback and queue a resume operation for a paused workflow."""
     if run.status != "awaiting_feedback":
@@ -124,9 +130,11 @@ def continue_research(db: Session, run: ResearchRun, approval: Approval):
         )
     if approval.action == "research" and stage == "findings":
         limit = run.limits or {}
-        if (run.progress or {}).get("iteration", 0) >= limit.get("iterations", 0) or (
-            run.usage or {}
-        ).get("tool_calls", 0) >= limit.get("tool_calls", 0):
+        rounds_used = (run.progress or {}).get("iteration", 0)
+        searches_used = (run.usage or {}).get("tool_calls", 0)
+        if rounds_used >= limit.get("iterations", 0) or searches_used >= limit.get(
+            "tool_calls", 0
+        ):
             raise ResearchConflict(
                 "The research round or search budget is exhausted. Review the current findings to continue."
             )

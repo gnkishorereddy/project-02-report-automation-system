@@ -15,7 +15,12 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from research_and_analyst.api.dependencies import Database, get_owned_run, queue_job
+from research_and_analyst.api.dependencies import (
+    Database,
+    get_owned_report_version,
+    get_owned_run,
+    queue_job,
+)
 from research_and_analyst.api.models.request_models import (
     AccountView,
     Credentials,
@@ -481,10 +486,7 @@ def approve_report(
     request: Request, db: Database, user: ApiUser, run_id: UUID, version_id: UUID
 ):
     """Record human approval of one generated report version."""
-    run = get_owned_run(db, user.id, run_id, lock=True)
-    row = db.get(ReportVersion, str(version_id))
-    if not row or row.run_id != run.id:
-        raise HTTPException(404, "Report version not found.")
+    run, row = get_owned_report_version(db, user.id, run_id, version_id, lock=True)
     if (
         not ReportStorage(request.app.state.settings.report_dir)
         .path(row.id, "md")
@@ -504,10 +506,7 @@ def approve_report(
 )
 def reopen_report(db: Database, user: ApiUser, run_id: UUID, version_id: UUID):
     """Clear human approval for a report version."""
-    run = get_owned_run(db, user.id, run_id, lock=True)
-    row = db.get(ReportVersion, str(version_id))
-    if not row or row.run_id != run.id:
-        raise HTTPException(404, "Report version not found.")
+    run, row = get_owned_report_version(db, user.id, run_id, version_id, lock=True)
     if row.approved_at is not None:
         row.approved_at = None
         run.updated_at = datetime.now(UTC)
@@ -528,10 +527,7 @@ def review_evaluation(
     request: Request, db: Database, user: ApiUser, run_id: UUID, version_id: UUID
 ):
     """Record or clear human acceptance of a version's evaluation."""
-    run = get_owned_run(db, user.id, run_id, lock=True)
-    row = db.get(ReportVersion, str(version_id))
-    if not row or row.run_id != run.id:
-        raise HTTPException(404, "Report version not found.")
+    run, row = get_owned_report_version(db, user.id, run_id, version_id, lock=True)
     approved = request.method == "PUT"
     if approved != (row.evaluation_approved_at is not None):
         now = datetime.now(UTC)
@@ -560,9 +556,8 @@ def download(
     inline: bool = False,
 ):
     """Serve an owned report artifact in the requested file format."""
-    run = get_owned_run(db, user.id, run_id)
-    row = db.get(ReportVersion, str(version_id))
-    if not row or row.run_id != run.id or extension not in {"md", "pdf", "docx"}:
+    _, row = get_owned_report_version(db, user.id, run_id, version_id)
+    if extension not in {"md", "pdf", "docx"}:
         raise HTTPException(404, "Report version not found.")
     artifact = ReportStorage(request.app.state.settings.report_dir).path(
         row.id, extension
@@ -581,10 +576,7 @@ def remove_report(
     request: Request, db: Database, user: ApiUser, run_id: UUID, version_id: UUID
 ):
     """Delete one report version and its generated files."""
-    run = get_owned_run(db, user.id, run_id, lock=True)
-    row = db.get(ReportVersion, str(version_id))
-    if not row or row.run_id != run.id:
-        raise HTTPException(404, "Report version not found.")
+    _, row = get_owned_report_version(db, user.id, run_id, version_id, lock=True)
     ReportStorage(request.app.state.settings.report_dir).delete(row.id)
     db.delete(row)
     db.commit()
