@@ -114,13 +114,12 @@ Push the Docker image to Azure Container Registry and deploy it to Azure Contain
 ```sh
 uv pip install --group dev
 uv run --no-project python -m pytest
-uv run --no-project python -m research_and_analyst.evaluation benchmarks/research_cases.json
 npm --prefix frontend run test
 ```
 
-For optional DeepEval, run `uv pip install --group evaluation` and append `--deepeval` to the evaluation command. For browser tests, install Chromium with Playwright and run `npm run test:e2e` from `frontend/`. The suite uses offline model and search fixtures; opt into the live-provider test through `RUN_LIVE_RESEARCH_TEST=1` with configured credentials, pricing and budget.
+For browser tests, install Chromium with Playwright and run `npm run test:e2e` from `frontend/`. The suite uses offline model and search fixtures; opt into the live-provider test through `RUN_LIVE_RESEARCH_TEST=1` with configured credentials, pricing and budget.
 
-The runtime measures citation coverage, supported claims, report quality, tokens, latency and estimated cost. Retrieval benchmarks measure Precision@K, Recall@K and MRR. Optional LangSmith traces contain workflow metadata.
+The runtime measures citation coverage, supported claims, report quality, tokens, latency and estimated cost. Optional LangSmith traces contain workflow metadata.
 
 ## Security and limitations
 

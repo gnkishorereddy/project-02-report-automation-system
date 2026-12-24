@@ -1,28 +1,10 @@
-import json
-from pathlib import Path
-
 import pytest
 
-from research_and_analyst.evaluation.__main__ import rank_case
 from research_and_analyst.evaluation.metrics import (
     evaluator_agreement,
     retrieval_scores,
 )
 from research_and_analyst.research.parsers import MAX_BYTES, parse_document
-
-
-def test_reference_benchmarks_include_expected_evidence_and_abstain():
-    cases = json.loads(
-        Path("benchmarks/research_cases.json").read_text(encoding="utf-8")
-    )
-    for case in cases:
-        ranked = rank_case(case, 3)
-        if case["expected"]:
-            assert (
-                retrieval_scores(set(case["expected"]), ranked, 3)["recall_at_k"] == 1
-            )
-        else:
-            assert ranked == []
 
 
 def test_metrics_deduplicate_and_compare_reviewed_labels():
