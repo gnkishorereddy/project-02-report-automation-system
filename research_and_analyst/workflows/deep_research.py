@@ -181,7 +181,7 @@ def aggregate(state: ResearchState, runtime: Runtime[ResearchContext]):
     batches = state["batches"]
     sources = merge_sources([], chain.from_iterable(batch["sources"] for batch in batches))
     all_passages = {}
-    all_claims = {}
+    all_claims: dict[str, tuple[dict, dict[str, None]]] = {}
     queries = set()
     for batch in batches:
         all_passages.update((item["id"], item) for item in batch["passages"])
@@ -190,12 +190,13 @@ def aggregate(state: ResearchState, runtime: Runtime[ResearchContext]):
             identifier = (
                 f"C-{digest(' '.join(claim['statement'].casefold().split()))[:16]}"
             )
-            current = all_claims.setdefault(
-                identifier, claim | {"id": identifier, "evidence_ids": []}
-            )
-            current["evidence_ids"] = list(
-                dict.fromkeys(current["evidence_ids"] + claim["evidence_ids"])
-            )[:8]
+            if identifier not in all_claims:
+                all_claims[identifier] = (claim | {"id": identifier}, {})
+            _, references = all_claims[identifier]
+            for reference in claim["evidence_ids"]:
+                if len(references) == 8:
+                    break
+                references[reference] = None
     source_ids = {source["id"] for source in sources}
     passages = {
         key: value
@@ -203,12 +204,10 @@ def aggregate(state: ResearchState, runtime: Runtime[ResearchContext]):
         if value["source_id"] in source_ids
     }
     claims = []
-    for claim in all_claims.values():
-        claim["evidence_ids"] = [
-            reference for reference in claim["evidence_ids"] if reference in passages
-        ]
-        if claim["evidence_ids"]:
-            claims.append(claim)
+    for claim, references in all_claims.values():
+        evidence = [reference for reference in references if reference in passages]
+        if evidence:
+            claims.append(claim | {"evidence_ids": evidence})
     claims.sort(
         key=lambda claim: (
             -len({passages[p]["source_id"] for p in claim["evidence_ids"]}),

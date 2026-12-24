@@ -22,6 +22,8 @@ def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
     turn = state.get("turn", 0) + 1
     assignment = state["assignment"]
     prior = state.get("branch_findings", {})
+    previous_queries = state.get("queries", [])
+    query_count = ctx.budget.limits.queries_per_turn
     results = ctx.model.ask(
         "queries",
         QuerySet,
@@ -30,16 +32,15 @@ def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
             "research_gaps": state["focus_questions"],
             "prior_claims": state["prior_claims"][:4],
             "research_scope": state["research_scope"],
-            "previous_queries": state.get("queries", []),
+            "previous_queries": previous_queries,
             "open_questions": prior.get("open_questions", []),
-            "query_count": ctx.budget.limits.queries_per_turn,
+            "query_count": query_count,
             "turn": turn,
         },
         ctx.budget,
     )
     sources = state.get("branch_sources", ctx.supplied_sources)
-    previous_queries = state.get("queries", [])
-    queries = results.queries[: ctx.budget.limits.queries_per_turn]
+    queries = results.queries[:query_count]
     sources, attempted = retrieve_sources(queries, sources, previous_queries, ctx)
 
     mode = state.get("branch_mode", "standard")
@@ -56,17 +57,16 @@ def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
         for claim in prior.get("claims", [])
     }
     open_questions = []
-    batch_count = 0
 
     def payload(group):
         return {"analyst": assignment, "passages": group}
 
-    for batch in token_batches(
+    batches = token_batches(
         new_passages,
         lambda group: ctx.model.fits_payload("analyst", Findings, payload(group)),
-    ):
+    )
+    for batch in batches:
         findings = ctx.model.ask("analyst", Findings, payload(batch), ctx.budget)
-        batch_count += 1
         available = {p["id"] for p in batch}
         for claim in findings.claims:
             references = sorted(available.intersection(claim.evidence_ids))
@@ -80,7 +80,7 @@ def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
                 )[:8]
         passages.update({p["id"]: p for p in batch})
         open_questions.extend(findings.open_questions)
-    if not batch_count:
+    if not batches:
         open_questions = prior.get("open_questions", assignment["questions"])
     return {
         "turn": turn,
@@ -88,7 +88,7 @@ def research_turn(state: AnalystState, runtime: Runtime[ResearchContext]):
             "role": assignment["role"],
             "queries": attempted[len(previous_queries) :],
             "sources": len(sources),
-            "evidence_batches": batch_count,
+            "evidence_batches": len(batches),
         },
         "queries": attempted,
         "branch_sources": sources,

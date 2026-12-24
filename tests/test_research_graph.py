@@ -213,6 +213,28 @@ def test_aggregation_keeps_first_sources_and_discards_orphaned_passages():
     assert result["claims"][0]["evidence_ids"] == ["E1", "E3"]
 
 
+def test_aggregation_applies_evidence_cap_before_dropping_orphaned_passages():
+    source = {"id": "S1", "url": "first", "content_hash": "hash"}
+    state = {
+        "batches": [{
+            "sources": [source],
+            "passages": [{"id": "valid", "source_id": "S1"}],
+            "queries": [],
+            "findings": {"claims": [
+                {"statement": "Dropped", "evidence_ids": [f"missing{i}" for i in range(8)] + ["valid"]},
+                {"statement": "Retained", "evidence_ids": ["valid", "valid"]},
+            ]},
+        }]
+    }
+    runtime = SimpleNamespace(context=SimpleNamespace(budget=Budget(limits())))
+
+    claims = aggregate(state, runtime)["claims"]
+
+    assert len(claims) == 1
+    assert claims[0]["statement"] == "Retained"
+    assert claims[0]["evidence_ids"] == ["valid"]
+
+
 def test_parallel_research_refines_queries_and_grounded_reports():
     _, _, _, result = invoke(
         model=ResearchModel(gap=True), search=OfflineSearch(parallel=True)

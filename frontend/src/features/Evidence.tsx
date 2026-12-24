@@ -31,12 +31,30 @@ export function Evidence({ run, selected }: { run: Run; selected: string }) {
     const frame = requestAnimationFrame(() => document.getElementById("evidence-" + selected)?.scrollIntoView({ block: "center" }));
     return () => cancelAnimationFrame(frame);
   }, [selected, target]);
-  const filtered = all.filter(({ source, passages }) => source.id === target?.source.id || ((!type || source.source_type === type) &&
-    [source.title, source.publisher, source.author, ...passages.map((item) => item.text)].some((value) => value?.toLowerCase().includes(search.toLowerCase()))));
+  const query = search.toLowerCase();
+  const filtered = all.filter(({ source, passages }) => {
+    if (source.id === target?.source.id) return true;
+    if (type && source.source_type !== type) return false;
+    const matches = (value?: string | null) => value?.toLowerCase().includes(query);
+    return [source.title, source.publisher, source.author].some(matches) ||
+      passages.some((passage) => matches(passage.text));
+  });
+  const reviewsByClaim = new Map<string, { status: string; evidence: Set<string> }>();
+  for (const review of findings.data?.reviews ?? []) {
+    let current = reviewsByClaim.get(review.claim_id);
+    if (!current) {
+      current = { status: review.status, evidence: new Set() };
+      reviewsByClaim.set(review.claim_id, current);
+    }
+    for (const id of review.supporting_ids) current.evidence.add(id);
+    for (const id of review.conflicting_ids) current.evidence.add(id);
+  }
   const groups = new Map<string, Source[]>();
   for (const entry of filtered) {
     const key = group ? entry.source.publisher : "";
-    groups.set(key, [...(groups.get(key) ?? []), entry]);
+    const entries = groups.get(key);
+    if (entries) entries.push(entry);
+    else groups.set(key, [entry]);
   }
   return <div className="stack">
     <section className="panel"><div className="spread"><h2>Evidence explorer</h2>{sources.isSuccess && <span className="muted">{all.length} sources</span>}</div>
@@ -73,11 +91,12 @@ export function Evidence({ run, selected }: { run: Run; selected: string }) {
             {analystNames.length > 0 && <small>Analysts · {analystNames.join(", ")}</small>}
             {!!source.credibility_indicators?.length && <div className="actions">{source.credibility_indicators.map((indicator) => <span className="tag" key={indicator}>{indicator.replaceAll("_", " ")}</span>)}</div>}
             {passages.map((passage) => {
-              const related = findings.data?.claims.filter((claim) => claim.evidence_ids.includes(passage.id) ||
-                findings.data?.reviews.some((review) => review.claim_id === claim.id && [...review.supporting_ids, ...review.conflicting_ids].includes(passage.id))) ?? [];
+              const related = findings.data?.claims.filter((claim) =>
+                claim.evidence_ids.includes(passage.id) ||
+                reviewsByClaim.get(claim.id)?.evidence.has(passage.id)) ?? [];
               return <blockquote className={selected === passage.id ? "highlighted" : ""} id={"evidence-" + passage.id} key={passage.id}>
                 <small>{passage.id}</small><p>{passage.text}</p>
-                {related.map((claim) => <div className="related-claim" key={claim.id}><Status value={findings.data?.reviews.find((item) => item.claim_id === claim.id)?.status ?? "verification unavailable"} />{claim.statement}</div>)}
+                {related.map((claim) => <div className="related-claim" key={claim.id}><Status value={reviewsByClaim.get(claim.id)?.status ?? "verification unavailable"} />{claim.statement}</div>)}
               </blockquote>;
             })}
           </div>

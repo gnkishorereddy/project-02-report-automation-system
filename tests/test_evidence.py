@@ -6,8 +6,47 @@ from research_and_analyst.research.evidence import (
     normalize_url,
     select_passages,
 )
-from research_and_analyst.research.quality import validate_reviews
-from research_and_analyst.schemas.research import ClaimReview, ClaimStatus
+from research_and_analyst.research.quality import render_report, validate_reviews
+from research_and_analyst.schemas.research import (
+    ClaimReview,
+    ClaimStatus,
+    ReportOutline,
+)
+
+
+def test_report_keeps_first_section_for_a_claim_and_numbered_citations():
+    state = {
+        "topic": "Transit",
+        "claims": [{"id": key, "statement": f"Finding {key}"} for key in ("A", "B")],
+        "reviews": [
+            {"claim_id": key, "status": "supported", "supporting_ids": [key]}
+            for key in ("A", "B")
+        ],
+        "sources": [
+            {"id": key, "title": "Timetable", "url": f"https://transport.gov/{key}"}
+            for key in ("A", "B")
+        ],
+        "passages": [{"id": key, "source_id": key} for key in ("A", "B")],
+        "plan": {"objective": "Compare transit", "scope": "City buses"},
+        "analysts": [],
+        "iteration": 1,
+    }
+    outline = ReportOutline.model_validate(
+        {
+            "title": "Transit",
+            "sections": [
+                {"title": "First section", "claim_ids": ["A", "A"]},
+                {"title": "Repeated claim", "claim_ids": ["A"]},
+            ],
+        }
+    )
+
+    report = render_report(state, outline)
+
+    assert "### First section\n- Finding A [1]\n- Finding A [1]" in report
+    assert "Repeated claim" not in report
+    assert "### Additional verified findings\n- Finding B [2]" in report
+    assert "[1] Timetable" in report and "[2] Timetable" in report
 
 
 def test_claim_review_requires_independent_publishers_and_discards_invalid_citations():

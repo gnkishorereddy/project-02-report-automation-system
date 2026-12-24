@@ -128,17 +128,22 @@ def _report_sections(
 ) -> list[tuple[str, list[str]]]:
     """Keep the outline's order and collect verified claims omitted from it."""
     sections = []
+    assigned_claims = set()
     if outline:
         supported_ids = set(supported)
-        sections = [
-            (section.title, [key for key in section.claim_ids if key in supported_ids])
-            for section in outline.sections
-        ]
-    assigned_claims = {key for _, keys in sections for key in keys}
+        for section in outline.sections:
+            keys = [
+                key
+                for key in section.claim_ids
+                if key in supported_ids and key not in assigned_claims
+            ]
+            if keys:
+                sections.append((section.title, keys))
+                assigned_claims.update(keys)
     remaining = [key for key in supported if key not in assigned_claims]
     if remaining:
         sections.append(("Additional verified findings", remaining))
-    return [(title, keys) for title, keys in sections if keys]
+    return sections
 
 
 def render_report(state, outline: ReportOutline | None) -> str:
@@ -202,14 +207,9 @@ def render_report(state, outline: ReportOutline | None) -> str:
     ]
     if not sections:
         lines.append("No verified claims met the evidence standard for this report.")
-    emitted = set()
     for title, keys in sections:
-        fresh = [key for key in keys if key not in emitted]
-        if fresh:
-            lines += ["", f"### {single_line(title)}"]
-        for key in fresh:
-            emitted.add(key)
-            lines.append(verified_claim_line(key))
+        lines += ["", f"### {single_line(title)}"]
+        lines.extend(verified_claim_line(key) for key in keys)
     lines += ["", "## Unresolved contradictions and limitations"]
     for key, review in reviews.items():
         if review["status"] != ClaimStatus.SUPPORTED:

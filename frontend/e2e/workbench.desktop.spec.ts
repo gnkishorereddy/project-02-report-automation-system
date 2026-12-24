@@ -136,6 +136,12 @@ test("real login, configuration, approval, evidence and final download", async (
   await page.getByRole("button", { name: "Inspect citation 1" }).first().click();
   await expect(page.getByRole("heading", { name: "Evidence explorer" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Original source" }).first()).toBeVisible();
+  const citedSource = page.locator(".source-card.highlighted");
+  await expect(citedSource.locator(".related-claim").first()).toBeVisible();
+  await page.getByLabel("Search sources").fill("no source title will match this");
+  await page.getByLabel("Group by publisher").check();
+  await expect(citedSource.getByRole("link", { name: "Original source" })).toBeVisible();
+  await expect(citedSource.locator(".related-claim").first()).toBeVisible();
   await page.getByRole("tab", { name: "Report", exact: true }).click();
   const download = page.waitForEvent("download");
   await page.getByRole("link", { name: "PDF", exact: true }).click();
