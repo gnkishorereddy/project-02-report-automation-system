@@ -404,6 +404,37 @@ _rate_windows: dict[tuple[str, str], RateWindow] = {}
 _rate_windows_lock = Lock()
 
 
+def _rate_window_for(profile: ModelConfig) -> RateWindow | None:
+    """Share pacing history across calls to the same provider and model."""
+    if not profile.requests_per_minute and not profile.tokens_per_minute:
+        return None
+    key = (profile.provider, profile.model_name)
+    with _rate_windows_lock:
+        return _rate_windows.setdefault(key, RateWindow())
+
+
+def _provider_retry_delay(error: Exception) -> float | None:
+    """Return the delay before retrying, or None if the error should propagate."""
+    status = getattr(error, "status_code", None)
+    retryable_status = status in {408, 429, 500, 502, 503, 504}
+    retryable_provider_error = type(error).__name__ in {
+        "APITimeoutError",
+        "APIConnectionError",
+        "ServiceUnavailable",
+        "DeadlineExceeded",
+        "ResourceExhausted",
+    }
+    if not retryable_status and not retryable_provider_error:
+        return None
+    if status != 429:
+        return 0.0
+    headers = getattr(getattr(error, "response", None), "headers", {})
+    try:
+        return max(1.0, float(headers.get("retry-after", "2")))
+    except (ValueError, TypeError):
+        return 2.0
+
+
 class ModelGateway:
     """Invoke structured LLM responses with budget checks, pacing and retry handling."""
 
@@ -437,11 +468,7 @@ class ModelGateway:
 
         for number, name in enumerate(attempts):
             profile = self.loader.catalog.llm[name]
-            window = None
-            if profile.requests_per_minute or profile.tokens_per_minute:
-                key = (profile.provider, profile.model_name)
-                with _rate_windows_lock:
-                    window = _rate_windows.setdefault(key, RateWindow())
+            window = _rate_window_for(profile)
             if window:
                 lock = window.lock
             elif profile.provider == "groq":
@@ -493,26 +520,11 @@ class ModelGateway:
                 ) as exc:
                     last_error = exc
                 except Exception as exc:
-                    status = getattr(exc, "status_code", None)
-                    retryable_status = status in {408, 429, 500, 502, 503, 504}
-                    retryable_provider_error = type(exc).__name__ in {
-                        "APITimeoutError",
-                        "APIConnectionError",
-                        "ServiceUnavailable",
-                        "DeadlineExceeded",
-                        "ResourceExhausted",
-                    }
-                    if not retryable_status and not retryable_provider_error:
+                    provider_delay = _provider_retry_delay(exc)
+                    if provider_delay is None:
                         raise
                     last_error = exc
-                    if status == 429:
-                        headers = getattr(getattr(exc, "response", None), "headers", {})
-                        try:
-                            retry_delay = max(
-                                1.0, float(headers.get("retry-after", "2"))
-                            )
-                        except (ValueError, TypeError):
-                            retry_delay = 2.0
+                    retry_delay = provider_delay
                 finally:
                     duration = monotonic() - start
                     if window:

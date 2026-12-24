@@ -8,13 +8,22 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 
+def _heading(line: str) -> tuple[int, str] | None:
+    """Recognize the three Markdown heading levels supported by both exports."""
+    marker, space, text = line.partition(" ")
+    if space and marker in {"#", "##", "###"}:
+        return len(marker), text
+    return None
+
+
 def write_docx(markdown: str, destination: Path) -> None:
     """Write report headings, paragraphs and bullets to a DOCX document."""
     document = Document()
     for line in markdown.splitlines():
-        heading, space, text = line.partition(" ")
-        if space and heading in {"#", "##", "###"}:
-            document.add_heading(text, level=len(heading))
+        heading = _heading(line)
+        if heading is not None:
+            level, text = heading
+            document.add_heading(text, level=level)
         elif line.startswith("- "):
             document.add_paragraph(line[2:], style="List Bullet")
         elif line.strip():
@@ -27,9 +36,10 @@ def write_pdf(markdown: str, destination: Path) -> None:
     styles = getSampleStyleSheet()
     story = []
     for line in markdown.splitlines():
-        heading, space, text = line.partition(" ")
-        if space and heading in {"#", "##", "###"}:
-            story.append(Paragraph(escape(text), styles[f"Heading{len(heading)}"]))
+        heading = _heading(line)
+        if heading is not None:
+            level, text = heading
+            story.append(Paragraph(escape(text), styles[f"Heading{level}"]))
         elif line.strip():
             story.append(Paragraph(escape(line), styles["BodyText"]))
         else:

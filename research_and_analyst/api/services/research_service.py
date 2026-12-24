@@ -51,6 +51,29 @@ def create_research(
             raise LookupError("Project not found")
     if request.model_profile:
         ModelLoader(settings).profile_for(profile=request.model_profile)
+    limits = _research_limits(settings, request)
+    instructions = request.instructions
+    if request.source_preferences:
+        instructions += f"\nPreferred sources: {request.source_preferences}"
+    run = ResearchRun(
+        id=str(uuid4()),
+        user_id=user_id,
+        topic=redact(request.topic),
+        instructions=redact(instructions),
+        mode=request.mode.value,
+        model_profile=request.model_profile or settings.llm_provider,
+        project_id=request.project_id,
+        status="pending",
+        limits=limits.model_dump(),
+        stage="planning",
+    )
+    db.add(run)
+    db.flush()
+    return run, add_job(db, run, "start")
+
+
+def _research_limits(settings: Settings, request: ResearchRequest) -> Limits:
+    """Apply allowed request overrides to the configured mode limits."""
     limits = get_limits(settings, request.mode)
     adjustments = request.model_dump(
         include={
@@ -71,24 +94,7 @@ def create_research(
     limits = Limits.model_validate(limits.model_dump() | adjustments)
     if limits.max_cost_usd is not None:
         validate_model_pricing(settings, request.model_profile)
-    instructions = request.instructions
-    if request.source_preferences:
-        instructions += f"\nPreferred sources: {request.source_preferences}"
-    run = ResearchRun(
-        id=str(uuid4()),
-        user_id=user_id,
-        topic=redact(request.topic),
-        instructions=redact(instructions),
-        mode=request.mode.value,
-        model_profile=request.model_profile or settings.llm_provider,
-        project_id=request.project_id,
-        status="pending",
-        limits=limits.model_dump(),
-        stage="planning",
-    )
-    db.add(run)
-    db.flush()
-    return run, add_job(db, run, "start")
+    return limits
 
 
 def validate_model_pricing(settings: Settings, selected_profile: str | None):
