@@ -15,7 +15,10 @@ from research_and_analyst.api.routes.v1 import router as api_router
 from research_and_analyst.api.security import RateLimiter
 from research_and_analyst.api.services.research_service import ResearchConflict
 from research_and_analyst.config.settings import ROOT, Settings, get_settings
-from research_and_analyst.database.db_config import initialize_database
+from research_and_analyst.database.db_config import (
+    initialize_database,
+    load_jwt_signing_key,
+)
 from research_and_analyst.logger import GLOBAL_LOGGER
 from research_and_analyst.workers.tasks import BackgroundResearch, apply_retention
 
@@ -54,6 +57,11 @@ def create_app(
     async def lifespan(app: FastAPI):
         app.state.settings = config
         app.state.sessions = sessions or initialize_database(config)
+        app.state.jwt_signing_key = (
+            config.jwt_secret.get_secret_value()
+            if config.jwt_secret
+            else load_jwt_signing_key(app.state.sessions)
+        )
         worker = None
         if publisher is None:
             worker = BackgroundResearch(app.state.sessions, config)

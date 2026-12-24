@@ -11,7 +11,6 @@ import jwt
 from fastapi import Depends, HTTPException, Request, Response
 
 from research_and_analyst.api.dependencies import Database
-from research_and_analyst.config.settings import Settings
 from research_and_analyst.database.models import LoginSession, User
 
 ACCESS = "research_access"
@@ -19,17 +18,18 @@ REFRESH = "research_refresh"
 REFRESH_PATH = "/api/v1/auth"
 
 
-def signing_key(settings: Settings):
-    """Return the configured JWT secret after checking its minimum length."""
-    if settings.jwt_secret is None or len(settings.jwt_secret.get_secret_value()) < 32:
+def signing_key(request: Request) -> str:
+    """Return the app's JWT signing key after checking its minimum length."""
+    key = request.app.state.jwt_signing_key
+    if len(key) < 32:
         raise HTTPException(503, "JWT_SECRET must contain at least 32 characters.")
-    return settings.jwt_secret.get_secret_value()
+    return key
 
 
 def issue_tokens(request: Request, response: Response, db: Database, user: User):
     """Issue access and refresh cookies and persist the refresh token hash."""
     settings = request.app.state.settings
-    key = signing_key(settings)
+    key = signing_key(request)
     now = datetime.now(UTC)
     access_ttl = timedelta(minutes=settings.access_token_minutes)
     refresh_ttl = timedelta(days=settings.refresh_token_days)
@@ -67,7 +67,7 @@ def decode(request: Request, token: str, kind: str):
     try:
         payload = jwt.decode(
             token,
-            signing_key(request.app.state.settings),
+            signing_key(request),
             algorithms=["HS256"],
             options={"require": ["sub", "iat", "exp", "jti"]},
         )

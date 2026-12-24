@@ -39,6 +39,22 @@ def test_configuration_uses_sqlite(tmp_path):
     assert settings.checkpoint_path == tmp_path / "checkpoints.db"
 
 
+def test_generated_signing_key_keeps_login_across_restart(tmp_path):
+    settings = Settings(data_dir=tmp_path, report_dir=tmp_path, jwt_secret=None)
+    with TestClient(create_app(settings)) as client:
+        response = client.post(
+            "/api/v1/auth/register",
+            json={"username": "researcher", "password": "testing"},
+        )
+        assert response.status_code == 201
+        cookies = dict(client.cookies)
+
+    with TestClient(create_app(settings)) as client:
+        client.cookies.update(cookies)
+        assert client.get("/api/v1/auth/me").json()["username"] == "researcher"
+        assert client.post("/api/v1/auth/refresh").status_code == 200
+
+
 def test_browser_auth_and_report_isolation(tmp_path):
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool

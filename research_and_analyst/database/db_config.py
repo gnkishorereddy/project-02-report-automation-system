@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from functools import lru_cache
 from pathlib import Path
+from secrets import token_hex
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from passlib.context import CryptContext
@@ -12,7 +13,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker
 
 from research_and_analyst.config.settings import Settings, get_settings
-from research_and_analyst.database.models import Base
+from research_and_analyst.database.models import ApplicationSecret, Base
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -73,6 +74,16 @@ def initialize_database(settings: Settings):
                 "ALTER TABLE report_versions ADD COLUMN evaluation_approved_at DATETIME"
             )
     return sessions
+
+
+def load_jwt_signing_key(sessions) -> str:
+    """Load the local signing key or create it once in a SQLite transaction."""
+    with sessions.begin() as db:
+        secret = db.get(ApplicationSecret, "jwt_signing_key")
+        if secret is None:
+            secret = ApplicationSecret(name="jwt_signing_key", value=token_hex(32))
+            db.add(secret)
+        return secret.value
 
 
 def hash_password(password: str) -> str:

@@ -31,24 +31,20 @@ uv pip install -r requirements.txt
 
 ### 2. Configure environment variables
 
-Create a local `.env` if it is missing, then generate a unique JWT signing secret.
+Create a local `.env` if it is missing and configure the API key for the selected LLM provider.
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-uv run --no-project python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-Copy the generated value into `JWT_SECRET` in `.env`. Use a secret of at least 32 characters and configure the API key for the selected LLM provider.
-
 ```env
-JWT_SECRET=your_generated_secret
 LLM_PROVIDER=groq
 GROQ_API_KEY=your_groq_api_key
 OPENAI_API_KEY=your_openai_api_key
 TAVILY_API_KEY=your_tavily_api_key
 ```
 
-Set `LLM_PROVIDER=openai` to make OpenAI the default. Only the selected provider's API key is required; leave unused keys empty. Leave `TAVILY_API_KEY` empty to use Wikipedia as the search fallback. For optional LangSmith metadata tracing, configure `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` and `LANGSMITH_METADATA_TRACING=true`. Each student should use their own credentials and JWT secret.
+Set `LLM_PROVIDER=openai` to make OpenAI the default. Only the selected provider's API key is required; leave unused keys empty. Leave `TAVILY_API_KEY` empty to use Wikipedia as the search fallback. For optional LangSmith metadata tracing, configure `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` and `LANGSMITH_METADATA_TRACING=true`. Each student should use their own provider credentials. The app creates its local JWT signing key on first startup and stores it in `data/research.db` so sessions survive restarts. A deployment can supply its own `JWT_SECRET` through the hosting platform. If an existing local install switches from a configured key to the generated key, users sign in again once.
 
 ### 3. Run the application
 
