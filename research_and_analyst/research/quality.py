@@ -61,25 +61,9 @@ def validate_reviews(
             continue
         support = sorted(allowed.intersection(judge.supporting_ids))
         conflicts = sorted(allowed.intersection(judge.conflicting_ids))
-        status = judge.status
-        reason = judge.explanation
-        if status is ClaimStatus.SUPPORTED:
-            if not support or conflicts:
-                status = (
-                    ClaimStatus.CONTRADICTED if conflicts else ClaimStatus.INSUFFICIENT
-                )
-                reason = "The cited records do not establish uncontested support."
-            elif cross_verify:
-                publishers = {publisher_family(by_passage[p]) for p in support}
-                if len(publishers) < 2:
-                    status = ClaimStatus.PARTIAL
-                    reason = "Support came from one publisher. Independent corroboration was unavailable."
-        elif status is ClaimStatus.CONTRADICTED and not conflicts:
-            status = ClaimStatus.INSUFFICIENT
-            reason = "The verifier did not provide a valid conflicting citation."
-        elif status is ClaimStatus.PARTIAL and not support:
-            status = ClaimStatus.INSUFFICIENT
-            reason = "The verifier did not provide a valid supporting citation."
+        status, reason = _review_verdict(
+            judge, support, conflicts, by_passage, cross_verify
+        )
         output.append(
             ClaimReview(
                 claim_id=claim["id"],
@@ -90,6 +74,35 @@ def validate_reviews(
             ).model_dump(mode="json")
         )
     return output
+
+
+def _review_verdict(
+    judge: ClaimReview,
+    support: list[str],
+    conflicts: list[str],
+    passage_publishers: dict[str, str],
+    cross_verify: bool,
+) -> tuple[ClaimStatus, str]:
+    """Apply citation and publisher requirements to a verifier's verdict."""
+    status = judge.status
+    if status is ClaimStatus.SUPPORTED:
+        if conflicts or not support:
+            verdict = ClaimStatus.CONTRADICTED if conflicts else ClaimStatus.INSUFFICIENT
+            return verdict, "The cited records do not establish uncontested support."
+        if cross_verify:
+            publishers = {
+                publisher_family(passage_publishers[passage]) for passage in support
+            }
+            if len(publishers) < 2:
+                return (
+                    ClaimStatus.PARTIAL,
+                    "Support came from one publisher. Independent corroboration was unavailable.",
+                )
+    elif status is ClaimStatus.CONTRADICTED and not conflicts:
+        return ClaimStatus.INSUFFICIENT, "The verifier did not provide a valid conflicting citation."
+    elif status is ClaimStatus.PARTIAL and not support:
+        return ClaimStatus.INSUFFICIENT, "The verifier did not provide a valid supporting citation."
+    return status, judge.explanation
 
 
 def citation_coverage(reviews: list[dict]) -> float:
@@ -108,6 +121,23 @@ def single_line(text: str) -> str:
     return " ".join(text.split()).translate(
         str.maketrans({"[": "［", "]": "］", "<": "‹", ">": "›"})
     )
+
+
+def _report_sections(
+    outline: ReportOutline | None, supported: list[str]
+) -> list[tuple[str, list[str]]]:
+    """Keep the outline's order and collect verified claims omitted from it."""
+    sections = []
+    if outline:
+        sections = [
+            (section.title, [key for key in section.claim_ids if key in supported])
+            for section in outline.sections
+        ]
+    assigned_claims = {key for _, keys in sections for key in keys}
+    remaining = [key for key in supported if key not in assigned_claims]
+    if remaining:
+        sections.append(("Additional verified findings", remaining))
+    return [(title, keys) for title, keys in sections if keys]
 
 
 def render_report(state, outline: ReportOutline | None) -> str:
@@ -138,17 +168,7 @@ def render_report(state, outline: ReportOutline | None) -> str:
         for key, review in reviews.items()
         if review["status"] == ClaimStatus.SUPPORTED
     ]
-    sections = []
-    if outline:
-        sections = [
-            (section.title, [key for key in section.claim_ids if key in supported])
-            for section in outline.sections
-        ]
-    assigned_claims = {key for _, keys in sections for key in keys}
-    remaining = [key for key in supported if key not in assigned_claims]
-    if remaining:
-        sections.append(("Additional verified findings", remaining))
-    sections = [(title, keys) for title, keys in sections if keys]
+    sections = _report_sections(outline, supported)
     summary = [verified_claim_line(key) for key in supported[:3]]
     if not summary:
         summary = ["Available evidence did not establish verified findings."]

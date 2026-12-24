@@ -156,23 +156,17 @@ def execute_locked(
             supplied_sources=supplied,
             submitted=set(snapshot.values.get("queried", [])),
         )
-        command = None
-        if not snapshot.values and action == "start":
-            command = {"topic": topic, "mode": mode.value, "instructions": instructions}
-        elif action == "resume" and snapshot.values.get("last_decision_id") != job_id:
-            if not checkpoint_interrupt(snapshot):
-                raise ValueError("The research session is not awaiting a decision")
-            command = Command(resume=payload | {"decision_id": job_id})
-        elif action == "revise" and snapshot.values.get("last_decision_id") != job_id:
-            graph.update_state(
-                config,
-                {
-                    "revision_feedback": payload.get("feedback", ""),
-                    "last_decision_id": job_id,
-                },
-                as_node="revise_report",
-            )
-            snapshot = graph.get_state(config)
+        command, snapshot = _prepare_checkpoint(
+            graph,
+            config,
+            snapshot,
+            job_id,
+            action,
+            payload,
+            topic=topic,
+            mode=mode,
+            instructions=instructions,
+        )
 
         if command is not None or (
             snapshot.next and not checkpoint_interrupt(snapshot)
@@ -198,6 +192,30 @@ def execute_locked(
     except Exception as exc:  # noqa: BLE001 - keep durable state after a task failure
         status = save_research_failure(sessions, settings, run_id, job_id, exc, context)
         trace.finish(status)
+
+
+def _prepare_checkpoint(
+    graph, config, snapshot, job_id, action, payload, *, topic, mode, instructions
+):
+    """Prepare a new input or apply a pending decision to the existing checkpoint."""
+    command = None
+    if not snapshot.values and action == "start":
+        command = {"topic": topic, "mode": mode.value, "instructions": instructions}
+    elif action == "resume" and snapshot.values.get("last_decision_id") != job_id:
+        if not checkpoint_interrupt(snapshot):
+            raise ValueError("The research session is not awaiting a decision")
+        command = Command(resume=payload | {"decision_id": job_id})
+    elif action == "revise" and snapshot.values.get("last_decision_id") != job_id:
+        graph.update_state(
+            config,
+            {
+                "revision_feedback": payload.get("feedback", ""),
+                "last_decision_id": job_id,
+            },
+            as_node="revise_report",
+        )
+        snapshot = graph.get_state(config)
+    return command, snapshot
 
 
 def save_research_result(sessions, settings, run_id, job_id, snapshot, context, trace):
@@ -282,6 +300,51 @@ def save_research_failure(sessions, settings, run_id, job_id, exc, context):
     return status
 
 
+def _stage_progress(previous_progress, job_id, namespace, stage, delta):
+    """Build the activity payload for an update from the main graph or an analyst."""
+    progress = dict(previous_progress or {})
+    now = datetime.now(UTC).isoformat()
+    trail = progress.get("events", [])
+    activity = delta.get("activity", {})
+    event = {
+        "id": f"{job_id}:{len(trail)}:{now}",
+        "stage": stage,
+        "at": now,
+        "round": progress.get("iteration"),
+        "analyst": activity.get("role"),
+        "queries": activity.get("queries", []),
+        "sources": activity.get("sources"),
+        "evidence_batches": activity.get("evidence_batches"),
+    }
+    progress["events"] = (trail + [event])[-200:]
+    if namespace:
+        return progress
+
+    if "analysts" in delta:
+        progress["team"] = [
+            dict(item, id=f"analyst-{index}")
+            for index, item in enumerate(delta["analysts"])
+        ]
+    if "batches" in delta:
+        entries = {
+            (p["role"], p["iteration"]): p
+            for p in progress.get("analysts", [])
+        }
+        for batch in delta["batches"]:
+            entries[(batch["analyst"], batch["iteration"])] = {
+                "role": batch["analyst"],
+                "iteration": batch["iteration"],
+                "status": "finished",
+                "sources": len(batch["sources"]),
+                "source_ids": [source["id"] for source in batch["sources"]],
+            }
+        progress["analysts"] = list(entries.values())
+    if stage == "supervise":
+        progress["iteration"] = delta.get("iteration", 1)
+        progress["analysts"] = progress.get("analysts", [])
+    return progress
+
+
 def record_progress(
     stream,
     sessions,
@@ -304,47 +367,7 @@ def record_progress(
                 if run.status == "cancelled":
                     raise ResearchLimitError("Research cancelled")
                 run.stage = stage
-                progress = dict(run.progress or {})
-                now = datetime.now(UTC).isoformat()
-                trail = progress.get("events", [])
-                activity = delta.get("activity", {})
-                progress["events"] = (
-                    trail
-                    + [
-                        {
-                            "id": f"{job_id}:{len(trail)}:{now}",
-                            "stage": stage,
-                            "at": now,
-                            "round": progress.get("iteration"),
-                            "analyst": activity.get("role"),
-                            "queries": activity.get("queries", []),
-                            "sources": activity.get("sources"),
-                            "evidence_batches": activity.get("evidence_batches"),
-                        }
-                    ]
-                )[-200:]
-                if not namespace and "analysts" in delta:
-                    progress["team"] = [
-                        dict(item, id=f"analyst-{index}")
-                        for index, item in enumerate(delta["analysts"])
-                    ]
-                if not namespace and "batches" in delta:
-                    entries = {
-                        (p["role"], p["iteration"]): p
-                        for p in progress.get("analysts", [])
-                    }
-                    for batch in delta["batches"]:
-                        entries[(batch["analyst"], batch["iteration"])] = {
-                            "role": batch["analyst"],
-                            "iteration": batch["iteration"],
-                            "status": "finished",
-                            "sources": len(batch["sources"]),
-                            "source_ids": [source["id"] for source in batch["sources"]],
-                        }
-                    progress["analysts"] = list(entries.values())
-                if not namespace and stage == "supervise":
-                    progress["iteration"] = delta.get("iteration", 1)
-                    progress["analysts"] = progress.get("analysts", [])
+                progress = _stage_progress(run.progress, job_id, namespace, stage, delta)
                 if namespace and "branch_sources" in delta:
                     snapshot_evidence(
                         db,

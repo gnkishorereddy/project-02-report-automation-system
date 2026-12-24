@@ -6,6 +6,33 @@ from research_and_analyst.research.evidence import (
     normalize_url,
     select_passages,
 )
+from research_and_analyst.research.quality import validate_reviews
+from research_and_analyst.schemas.research import ClaimReview, ClaimStatus
+
+
+def test_claim_review_requires_independent_publishers_and_discards_invalid_citations():
+    claims = [{"id": "claim", "evidence_ids": ["A", "B"]}]
+    reviews = [
+        ClaimReview(
+            claim_id="claim",
+            status=ClaimStatus.SUPPORTED,
+            supporting_ids=["B", "A", "unrelated"],
+            conflicting_ids=[],
+            explanation="Both passages support the finding.",
+        )
+    ]
+    passages = [{"id": "A", "source_id": "one"}, {"id": "B", "source_id": "two"}]
+    sources = [
+        {"id": "one", "publisher": "news.example.co.uk"},
+        {"id": "two", "publisher": "press.example.co.uk"},
+    ]
+
+    result = validate_reviews(claims, reviews, passages, sources, cross_verify=True)
+    assert result[0]["status"] == ClaimStatus.PARTIAL
+    assert result[0]["supporting_ids"] == ["A", "B"]
+    sources[1]["publisher"] = "other.co.uk"
+    result = validate_reviews(claims, reviews, passages, sources, cross_verify=True)
+    assert result[0]["status"] == ClaimStatus.SUPPORTED
 
 
 @pytest.mark.parametrize(

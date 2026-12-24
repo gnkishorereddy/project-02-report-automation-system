@@ -114,6 +114,33 @@ def test_rate_limit_respects_retry_after(monkeypatch):
     assert budget.usage["tokens"] == 30
 
 
+def test_provider_permission_error_is_recorded_without_retry():
+    calls = []
+
+    class PermissionDenied(Exception):
+        status_code = 403
+
+    class Model:
+        def with_structured_output(self, schema, include_raw):
+            return self
+
+        def invoke(self, messages, config):
+            calls.append(config["run_name"])
+            raise PermissionDenied("Model access denied")
+
+    profile = ModelConfig(provider="openai", model_name="offline")
+    loader = SimpleNamespace(
+        catalog=SimpleNamespace(llm={"openai": profile}),
+        profile_for=lambda **kw: "openai",
+        load_llm=lambda **kw: Model(),
+    )
+    budget = Budget(limits())
+    with pytest.raises(PermissionDenied, match="Model access denied"):
+        ModelGateway(loader).ask("queries", QuerySet, {"topic": "transit"}, budget)
+    assert calls == ["queries"]
+    assert budget.usage["model_calls"] == 1
+
+
 def test_rate_limit_wait_respects_research_time_budget():
     budget = Budget(limits())
     with pytest.raises(ResearchLimitError, match="remaining research time budget"):

@@ -12,7 +12,7 @@ import anyio
 from fastapi import APIRouter, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from research_and_analyst.api.dependencies import (
@@ -53,13 +53,15 @@ from research_and_analyst.database.db_config import hash_password, verify_passwo
 from research_and_analyst.database.models import (
     EvidenceRecord,
     LoginSession,
-    ReportVersion,
     ResearchJob,
     ResearchProject,
-    ResearchRun,
     User,
 )
-from research_and_analyst.database.repository import find_user, owned_run
+from research_and_analyst.database.repository import (
+    find_user,
+    list_research_runs,
+    owned_run,
+)
 from research_and_analyst.reporting.storage import ReportStorage
 from research_and_analyst.research.evidence import digest, make_source, select_passages
 from research_and_analyst.research.parsers import MAX_BYTES, parse_document
@@ -278,50 +280,19 @@ def research_history(
     sort: Literal["recent", "oldest", "updated"] = "recent",
 ):
     """Filter and paginate the current user's research sessions."""
-    query = select(ResearchRun).where(
-        ResearchRun.user_id == user.id, ResearchRun.deleted_at.is_(None)
+    return list_research_runs(
+        db,
+        user.id,
+        offset=offset,
+        limit=limit,
+        project_id=project_id,
+        search=search,
+        mode=mode,
+        status=status,
+        collection=collection,
+        report_approval=report_approval,
+        sort=sort,
     )
-    if project_id:
-        query = query.where(ResearchRun.project_id == str(project_id))
-    if search.strip():
-        query = query.where(
-            or_(
-                ResearchRun.topic.icontains(search.strip(), autoescape=True),
-                ResearchRun.title.icontains(search.strip(), autoescape=True),
-            )
-        )
-    if mode:
-        query = query.where(ResearchRun.mode == mode.value)
-    if status:
-        query = query.where(ResearchRun.status == status)
-    if collection == "reports":
-        query = query.where(
-            select(ReportVersion.id)
-            .where(ReportVersion.run_id == ResearchRun.id)
-            .exists()
-        )
-        if report_approval == "approved":
-            query = query.where(ResearchRun.approved_report_count > 0)
-        elif report_approval == "pending":
-            query = query.where(ResearchRun.latest_report_approved_at.is_(None))
-    elif collection == "sources":
-        query = query.where(
-            select(EvidenceRecord.source_id)
-            .where(EvidenceRecord.run_id == ResearchRun.id)
-            .exists()
-        )
-    elif collection == "evaluations":
-        query = query.where(
-            ResearchRun.evaluation.is_not(None), ResearchRun.status == "completed"
-        )
-    ordering = {
-        "recent": ResearchRun.created_at.desc(),
-        "oldest": ResearchRun.created_at.asc(),
-        "updated": ResearchRun.updated_at.desc(),
-    }
-    return db.scalars(
-        query.order_by(ordering[sort], ResearchRun.id).offset(offset).limit(limit)
-    ).all()
 
 
 @router.get("/research/{run_id}", response_model=RunView)

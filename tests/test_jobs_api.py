@@ -1,3 +1,4 @@
+import json
 from io import BytesIO
 from uuid import uuid4
 
@@ -313,9 +314,14 @@ def test_job_interrupt_resume_duplicate_delivery_and_versions_on_sqlite(tmp_path
         )
         with client.stream("GET", path + "/events") as events:
             assert events.status_code == 200
-            assert "awaiting_feedback" in next(
-                line for line in events.iter_lines() if line.startswith("data: ")
-            )
+            assert events.headers["cache-control"] == "no-store"
+            assert events.headers["x-accel-buffering"] == "no"
+            event_id, data, separator = list(events.iter_lines())
+            run_state = json.loads(data.removeprefix("data: "))
+            assert event_id == f"id: {run_state['updated_at']}"
+            assert separator == ""
+            assert run_state["id"] == run_id
+            assert run_state["status"] == "awaiting_feedback"
         response = client.post(
             path + "/feedback", json={"feedback": "Only municipal bus service"}
         )
@@ -340,6 +346,18 @@ def test_job_interrupt_resume_duplicate_delivery_and_versions_on_sqlite(tmp_path
         status = client.get(path).json()
         assert status["status"] == "completed", status
         assert status["report_available"] is True
+        history = "/api/v1/research"
+        assert [run["id"] for run in client.get(
+            history, params={"collection": "reports", "report_approval": "pending"}
+        ).json()] == [run_id]
+        assert client.get(
+            history, params={"collection": "reports", "report_approval": "approved"}
+        ).json() == []
+        assert [run["id"] for run in client.get(
+            history, params={"collection": "sources"}
+        ).json()] == [run_id]
+        assert client.get(history, params={"search": "%"}).json() == []
+        assert client.get(history, params={"search": " TRANSIT "}).json()[0]["id"] == run_id
         assert client.get(path + "/sources").json()
         versions = client.get(path + "/reports").json()
         assert len(versions) == 1
