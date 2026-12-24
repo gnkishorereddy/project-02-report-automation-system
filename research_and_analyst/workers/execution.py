@@ -48,21 +48,30 @@ def snapshot_evidence(db, run_id: str, state: dict[str, Any]):
     grouped = defaultdict(list)
     for passage in state.get("passages", []):
         grouped[passage["source_id"]].append(passage)
-    for item in state.get("sources", []):
-        existing = db.get(EvidenceRecord, (run_id, item["id"]))
-        if existing:
-            existing.source = existing.source | item
-            if item["id"] in grouped:
-                existing.passages = grouped[item["id"]]
-        else:
-            db.add(
-                EvidenceRecord(
-                    run_id=run_id,
-                    source_id=item["id"],
-                    source=item,
-                    passages=grouped[item["id"]],
-                )
+    sources = state.get("sources", [])
+    if not sources:
+        return
+    existing = {
+        record.source_id: record
+        for record in db.scalars(
+            select(EvidenceRecord).where(EvidenceRecord.run_id == run_id)
+        )
+    }
+    for source in sources:
+        source_id = source["id"]
+        record = existing.get(source_id)
+        if record is None:
+            record = EvidenceRecord(
+                run_id=run_id,
+                source_id=source_id,
+                source=source,
+                passages=grouped[source_id],
             )
+            db.add(record)
+            existing[source_id] = record
+            continue
+        record.source = record.source | source
+        record.passages = grouped.get(source_id, record.passages)
 
 
 def status_for(pause: dict | None, result: dict):

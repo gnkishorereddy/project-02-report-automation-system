@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 from research_and_analyst.api.models.request_models import ResearchRequest
 from research_and_analyst.config.settings import Settings
 from research_and_analyst.database.models import (
-    ReportVersion,
     ResearchJob,
     ResearchProject,
     ResearchRun,
@@ -179,12 +178,3 @@ def cancel_research(db: Session, run: ResearchRun):
         )
     ):
         job.status = "cancelled"
-
-
-def list_versions(db: Session, run_id: str):
-    """Return generated report versions in descending version order."""
-    return db.scalars(
-        select(ReportVersion)
-        .where(ReportVersion.run_id == run_id)
-        .order_by(ReportVersion.version.desc())
-    ).all()

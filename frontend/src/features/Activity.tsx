@@ -16,6 +16,18 @@ export function Activity({ run, active }: { run: Run; active: boolean }) {
   const events = run.progress?.events ?? [];
   const analystProgress = run.progress?.analysts ?? [];
   const team = run.approval?.stage === "plan" ? run.approval.analysts : run.progress?.team;
+  const iteration = run.progress?.iteration;
+  const roundsByRole = new Map<string, typeof analystProgress>();
+  for (const round of analystProgress) {
+    const rounds = roundsByRole.get(round.role);
+    if (rounds) rounds.push(round);
+    else roundsByRole.set(round.role, [round]);
+  }
+  const observedRoles = new Set<string | undefined>();
+  for (const event of events) {
+    if (event.round === iteration) observedRoles.add(event.analyst);
+  }
+
   return <div className="stack">
     <section className="panel"><div className="spread"><h2>Workflow timeline</h2>{active && <Status value="running" />}</div>
       {active && <div className="indeterminate" role="progressbar" aria-label={stageName(run.stage)}><motion.span animate={{ x: ["-100%", "350%"] }} transition={{ repeat: Infinity, duration: 2 }} /></div>}
@@ -29,10 +41,11 @@ export function Activity({ run, active }: { run: Run; active: boolean }) {
     </section>
     {(team?.length || analystProgress.length) ? <section className="panel"><h2>Analyst activity</h2>
       <div className="analyst-grid">{(team ?? analystProgress.map((entry) => ({ role: entry.role, expertise: "", objective: "", questions: [] }))).map((analyst, index) => {
-        const rounds = analystProgress.filter((entry) => entry.role === analyst.role);
-        const observed = events.find((event) => event.analyst === analyst.role && event.round === run.progress?.iteration);
+        const rounds = roundsByRole.get(analyst.role) ?? [];
         const last = rounds.at(-1);
-        const label = last?.iteration === run.progress?.iteration ? "completed" : active && observed ? "running" : last ? "completed" : "pending";
+        let label = last ? "completed" : "pending";
+        if (last?.iteration === iteration) label = "completed";
+        else if (active && observedRoles.has(analyst.role)) label = "running";
         return <details className="analyst" key={index}><summary><span>{analyst.role}</span><Status value={label} /></summary>
           {analyst.expertise && <small>{analyst.expertise}</small>}{analyst.objective && <p>{analyst.objective}</p>}
           {!!analyst.questions.length && <ul>{analyst.questions.map((question) => <li key={question}>{question}</li>)}</ul>}

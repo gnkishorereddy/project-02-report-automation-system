@@ -1,5 +1,7 @@
 """Main LangGraph research pipeline from planning to evaluation and revision."""
 
+from itertools import chain
+
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Send, interrupt
@@ -175,14 +177,14 @@ def dispatch(state: ResearchState):
 
 def aggregate(state: ResearchState, runtime: Runtime[ResearchContext]):
     """Merge analyst evidence and claims into the shared research state."""
-    sources: list[dict] = []
+    batches = state["batches"]
+    sources = merge_sources([], chain.from_iterable(batch["sources"] for batch in batches))
     all_passages = {}
     all_claims = {}
-    queries = []
-    for batch in state["batches"]:
-        sources = merge_sources(sources, batch["sources"])
-        all_passages.update({item["id"]: item for item in batch["passages"]})
-        queries.extend(batch["queries"])
+    queries = set()
+    for batch in batches:
+        all_passages.update((item["id"], item) for item in batch["passages"])
+        queries.update(batch["queries"])
         for claim in batch["findings"]["claims"]:
             identifier = (
                 f"C-{digest(' '.join(claim['statement'].casefold().split()))[:16]}"
@@ -216,7 +218,7 @@ def aggregate(state: ResearchState, runtime: Runtime[ResearchContext]):
         "sources": sources,
         "passages": list(passages.values()),
         "claims": claims[:20],
-        "queried": sorted(set(queries)),
+        "queried": sorted(queries),
         "usage": runtime.context.budget.snapshot(),
     }
 
@@ -327,13 +329,13 @@ def fact_check(state: ResearchState, runtime: Runtime[ResearchContext]):
             oversized_claims.append(claim)
 
     for group in token_batches(regular_claims, fits, maximum=2):
-        evidence = evidence_for(group)
-        reviewed = ctx.model.ask("fact_check", FactCheck, payload(group), ctx.budget)
+        request = payload(group)
+        reviewed = ctx.model.ask("fact_check", FactCheck, request, ctx.budget)
         verified_reviews.extend(
             validate_reviews(
                 group,
                 reviewed.reviews,
-                evidence,
+                request["passages"],
                 state["sources"],
                 cross_verify=cross_verify,
             )
@@ -525,7 +527,6 @@ def evaluate(state: ResearchState, runtime: Runtime[ResearchContext]):
         issues.append("The research has open questions.")
     if any(review["status"] == "contradicted" for review in state["reviews"]):
         issues.append("The research contains unresolved contradictions.")
-    judge_issues = []
     if state["claims"]:
         excerpt = state["final_report"][:4500]
         payload = {
@@ -544,10 +545,8 @@ def evaluate(state: ResearchState, runtime: Runtime[ResearchContext]):
             ctx.budget,
         )
         evaluation.update(judge.model_dump(exclude={"issues"}))
-        judge_issues = judge.issues
-    evaluation.update(
-        issues=issues + judge_issues, needs_review=bool(issues or judge_issues)
-    )
+        issues.extend(judge.issues)
+    evaluation.update(issues=issues, needs_review=bool(issues))
     return {"evaluation": evaluation, "usage": ctx.budget.snapshot()}
 
 

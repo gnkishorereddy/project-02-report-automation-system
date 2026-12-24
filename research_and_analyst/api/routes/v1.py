@@ -12,7 +12,7 @@ import anyio
 from fastapi import APIRouter, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.exc import IntegrityError
 
 from research_and_analyst.api.dependencies import (
@@ -45,7 +45,6 @@ from research_and_analyst.api.services.research_service import (
     cancel_research,
     continue_research,
     create_research,
-    list_versions,
     request_revision,
     retry_research,
 )
@@ -53,6 +52,7 @@ from research_and_analyst.database.db_config import hash_password, verify_passwo
 from research_and_analyst.database.models import (
     EvidenceRecord,
     LoginSession,
+    ReportVersion,
     ResearchJob,
     ResearchProject,
     User,
@@ -430,13 +430,15 @@ def upload_source(
 def report_versions(db: Database, user: ApiUser, run_id: UUID):
     """List report versions, their evaluations and approval timestamps."""
     run = get_owned_run(db, user.id, run_id)
-    versions = list_versions(db, run.id)
-    jobs = {
-        job.id: job
-        for job in db.scalars(
-            select(ResearchJob).where(ResearchJob.id.in_([row.id for row in versions]))
+    versions = db.execute(
+        select(ReportVersion, ResearchJob)
+        .outerjoin(
+            ResearchJob,
+            and_(ResearchJob.id == ReportVersion.id, ResearchJob.action == "revise"),
         )
-    }
+        .where(ReportVersion.run_id == run.id)
+        .order_by(ReportVersion.version.desc())
+    )
     return [
         {
             "id": row.id,
@@ -445,11 +447,9 @@ def report_versions(db: Database, user: ApiUser, run_id: UUID):
             "created_at": row.created_at,
             "approved_at": row.approved_at,
             "evaluation_approved_at": row.evaluation_approved_at,
-            "revision_instructions": jobs[row.id].payload.get("feedback")
-            if row.id in jobs and jobs[row.id].action == "revise"
-            else None,
+            "revision_instructions": revision.payload.get("feedback") if revision else None,
         }
-        for row in versions
+        for row, revision in versions
     ]
 
 

@@ -50,6 +50,18 @@ def test_nonpublic_or_unsupported_urls_are_rejected(url):
         normalize_url(url)
 
 
+def test_passage_ranking_skips_oversized_hits_and_keeps_source_order_on_ties():
+    sources = [
+        {"id": "long", "text": "city bus route plus extra details"},
+        {"id": "first", "text": "bus route east"},
+        {"id": "second", "text": "bus route west"},
+    ]
+
+    selected = select_passages(sources, "city bus route", maximum=2, characters=28)
+
+    assert [passage["source_id"] for passage in selected] == ["first", "second"]
+
+
 def test_text_filter_retains_provenance_and_passage_retrieval():
     first = make_source(
         "https://NEWS.olive.com/report?utm_source=campaign#title",

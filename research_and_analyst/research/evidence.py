@@ -3,6 +3,7 @@
 import hashlib
 import ipaddress
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -148,19 +149,21 @@ def select_passages(
                 text=text,
             )
             scored.append((score, passage))
-    scored.sort(key=lambda item: -item[0])
+    scored.sort(key=lambda item: item[0], reverse=True)
     selected = []
-    used = 0
+    remaining = characters
     for _, passage in scored:
         if len(selected) >= maximum:
             break
-        if used + len(passage.text) <= characters:
-            selected.append(passage.model_dump())
-            used += len(passage.text)
+        size = len(passage.text)
+        if size > remaining:
+            continue
+        selected.append(passage.model_dump())
+        remaining -= size
     return selected
 
 
-def merge_sources(sources: list[dict], additions: list[dict]) -> list[dict]:
+def merge_sources(sources: list[dict], additions: Iterable[dict]) -> list[dict]:
     """Combine source records while deduplicating URLs and content hashes."""
     output = list(sources)
     urls = {source["url"] for source in output}

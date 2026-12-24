@@ -14,8 +14,11 @@ import { stageName } from "./Activity";
 import { getSources } from "./Evidence";
 import { remarkCitations, reportIndex } from "./reportMarkdown";
 
-function Reader({ markdown, prefix, onCitation }: { markdown: string; prefix: string; onCitation: (url: string) => void }) {
-  const indexed = useMemo(() => reportIndex(markdown), [markdown]);
+function Reader({ indexed, prefix, onCitation }: {
+  indexed: ReturnType<typeof reportIndex>;
+  prefix: string;
+  onCitation: (url: string) => void;
+}) {
   return <article className="document">
     <ReactMarkdown skipHtml remarkPlugins={[remarkGfm, remarkCitations(indexed.references)]}
       components={{
@@ -58,7 +61,7 @@ export function Reports({ run, busy, revisionError, revise, onEvidence }: {
   const lastCount = useRef(run.report_count);
   const versions = list.data ?? [];
   const version = versions.find((item) => item.id === selected) ?? versions[0];
-  const priorVersion = versions.find((item) => version && item.version < version.version);
+  const priorVersion = version && versions.find((item) => item.version < version.version);
   const revising = busy || (run.report_count > 0 && activeStatuses.has(run.status));
   useEffect(() => {
     if (run.report_count > lastCount.current && lastCount.current > 0) {
@@ -74,6 +77,7 @@ export function Reports({ run, busy, revisionError, revise, onEvidence }: {
     onSuccess: () => { setRemoving(false); setSelected(""); setCompare(""); void list.refetch(); void cache.invalidateQueries({ queryKey: runsKey }); void cache.invalidateQueries({ queryKey: runKey(run.id) }); toast.success("Report version removed"); },
     onError: (error) => toast.error(error.message) });
   const indexed = useMemo(() => reportIndex(text.data ?? ""), [text.data]);
+  const previousIndexed = useMemo(() => reportIndex(previous.data ?? ""), [previous.data]);
   function inspect(url: string) {
     const match = sources.data?.find(({ source }) => source.url === url);
     if (match) { setFull(false); onEvidence(match.source.id); }
@@ -116,14 +120,14 @@ export function Reports({ run, busy, revisionError, revise, onEvidence }: {
     {compare && text.data && previous.data && <div className="notice" role="status">{text.data === previous.data ? "The two report versions have identical text." : "The report text differs between these versions."}</div>}
     {text.data && <div className={compare ? "comparison" : "document-layout"}>
       {!compare && <nav className="panel report-toc" aria-label="Report table of contents"><h2>Contents</h2>{indexed.headings.filter((item) => item.level <= 3).map((item) => <a href={"#report-" + item.line} key={item.line} onClick={(event) => { event.preventDefault(); document.getElementById("report-" + item.line)?.scrollIntoView(); }}>{item.title}</a>)}</nav>}
-      <div className="panel">{compare && <p className="eyebrow">Version {version.version}</p>}<Reader markdown={text.data} prefix="report" onCitation={inspect} /></div>
+      <div className="panel">{compare && <p className="eyebrow">Version {version.version}</p>}<Reader indexed={indexed} prefix="report" onCitation={inspect} /></div>
       {compare && <div className="panel"><p className="eyebrow">Version {versions.find((item) => item.id === compare)?.version}</p>
-        {previous.isPending && <Skeleton />}{previous.error && <ErrorState message={previous.error.message} />}{previous.data && <Reader markdown={previous.data} prefix="comparison" onCitation={inspect} />}</div>}
+        {previous.isPending && <Skeleton />}{previous.error && <ErrorState message={previous.error.message} />}{previous.data && <Reader indexed={previousIndexed} prefix="comparison" onCitation={inspect} />}</div>}
     </div>}
     <Dialog.Root open={full} onOpenChange={setFull}><Dialog.Portal><Dialog.Overlay className="overlay" /><Dialog.Content className="dialog reader-dialog">
       <div className="spread"><Dialog.Title>Report · Version {version.version}</Dialog.Title><Dialog.Close asChild><Button variant="ghost" className="icon-button" aria-label="Close reader"><X size={19} /></Button></Dialog.Close></div>
       <Dialog.Description className="sr-only">Expanded reading view for this report version.</Dialog.Description>
-      {text.data && <Reader markdown={text.data} prefix="fullscreen" onCitation={inspect} />}
+      {text.data && <Reader indexed={indexed} prefix="fullscreen" onCitation={inspect} />}
     </Dialog.Content></Dialog.Portal></Dialog.Root>
     <Confirm open={removing} onOpenChange={setRemoving} title="Remove report version?" description="The generated files for this version will be deleted." action="Remove version" busy={remove.isPending} onConfirm={() => remove.mutate()} />
   </div>;

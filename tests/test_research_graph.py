@@ -1,4 +1,5 @@
 from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
@@ -8,7 +9,7 @@ from research_and_analyst.config.settings import ModelConfig
 from research_and_analyst.research.evidence import make_source
 from research_and_analyst.schemas.research import Limits
 from research_and_analyst.utils.model_loader import Budget, ResearchLimitError
-from research_and_analyst.workflows.deep_research import build_research_graph
+from research_and_analyst.workflows.deep_research import aggregate, build_research_graph
 from research_and_analyst.workflows.state import ResearchContext
 
 
@@ -163,6 +164,48 @@ def invoke(*, config=None, model=None, search=None):
         {"topic": "Transport", "mode": "standard"}, thread, context=runtime
     )
     return graph, thread, runtime, result
+
+
+def test_aggregation_keeps_first_sources_and_discards_orphaned_passages():
+    first = {"id": "S1", "url": "first", "content_hash": "same"}
+    duplicate = {"id": "S2", "url": "second", "content_hash": "same"}
+    second = {"id": "S3", "url": "second", "content_hash": "different"}
+    first_passage = {"id": "E1", "source_id": "S1", "text": "first version"}
+    updated_passage = {**first_passage, "text": "updated version"}
+    duplicate_passage = {"id": "E2", "source_id": "S2"}
+    second_passage = {"id": "E3", "source_id": "S3"}
+    state = {
+        "batches": [
+            {
+                "sources": [first],
+                "passages": [first_passage],
+                "queries": ["same query"],
+                "findings": {
+                    "claims": [{"statement": "Bus routes", "evidence_ids": ["E1"]}]
+                },
+            },
+            {
+                "sources": [duplicate, second],
+                "passages": [updated_passage, duplicate_passage, second_passage],
+                "queries": ["same query", "other query"],
+                "findings": {
+                    "claims": [
+                        {"statement": "BUS routes", "evidence_ids": ["E2", "E3", "E1"]}
+                    ]
+                },
+            },
+        ]
+    }
+    runtime = SimpleNamespace(context=SimpleNamespace(budget=Budget(limits())))
+
+    result = aggregate(state, runtime)
+
+    assert result["sources"] == [first, second]
+    assert result["passages"] == [updated_passage, second_passage]
+    assert result["queried"] == ["other query", "same query"]
+    assert len(result["claims"]) == 1
+    assert result["claims"][0]["statement"] == "Bus routes"
+    assert result["claims"][0]["evidence_ids"] == ["E1", "E3"]
 
 
 def test_parallel_research_refines_queries_and_grounded_reports():

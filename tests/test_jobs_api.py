@@ -16,8 +16,14 @@ from research_and_analyst.database.db_config import (
     initialize_database,
     sqlite_checkpointer,
 )
-from research_and_analyst.database.models import Base, ResearchJob, ResearchRun, User
-from research_and_analyst.workers.execution import execute_locked
+from research_and_analyst.database.models import (
+    Base,
+    EvidenceRecord,
+    ResearchJob,
+    ResearchRun,
+    User,
+)
+from research_and_analyst.workers.execution import execute_locked, snapshot_evidence
 
 
 def register(client, username):
@@ -256,6 +262,53 @@ def test_optional_profile_email_and_photo(tmp_path):
         assert (
             owner.patch("/api/v1/auth/me", json={"email": ""}).json()["email"] is None
         )
+    sessions.kw["bind"].dispose()
+
+
+def test_evidence_snapshot_merges_metadata_and_replaces_only_supplied_passages(tmp_path):
+    sessions = initialize_database(Settings(data_dir=tmp_path))
+    with sessions.begin() as db:
+        user = User(username="evidence-owner", password="unused")
+        db.add(user)
+        db.flush()
+        run = ResearchRun(id=str(uuid4()), user_id=user.id, topic="Transit", status="running")
+        db.add(run)
+        db.flush()
+        run_id = run.id
+        old_passage = {"id": "E1", "source_id": "S1", "text": "Original"}
+        snapshot_evidence(
+            db, run_id, {
+                "sources": [{"id": "S1", "title": "First", "author": "Researcher"}],
+                "passages": [old_passage],
+            },
+        )
+
+    with sessions.begin() as db:
+        snapshot_evidence(
+            db, run_id, {
+                "sources": [
+                    {"id": "S1", "title": "Updated"},
+                    {"id": "S2", "title": "New"},
+                    {"id": "S2", "publisher": "Second publisher"},
+                ],
+                "passages": [{"id": "E2", "source_id": "S2", "text": "New"}],
+            },
+        )
+        first = db.get(EvidenceRecord, (run_id, "S1"))
+        second = db.get(EvidenceRecord, (run_id, "S2"))
+        assert first.source == {"id": "S1", "title": "Updated", "author": "Researcher"}
+        assert first.passages == [old_passage]
+        assert second.source == {
+            "id": "S2", "title": "New", "publisher": "Second publisher"
+        }
+        assert [passage["id"] for passage in second.passages] == ["E2"]
+
+        replacement = {"id": "E3", "source_id": "S1", "text": "Replacement"}
+        snapshot_evidence(
+            db, run_id, {"sources": [{"id": "S1"}], "passages": [replacement]}
+        )
+        assert first.passages == [replacement]
+        assert [passage["id"] for passage in second.passages] == ["E2"]
     sessions.kw["bind"].dispose()
 
 

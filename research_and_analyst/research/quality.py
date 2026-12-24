@@ -129,8 +129,9 @@ def _report_sections(
     """Keep the outline's order and collect verified claims omitted from it."""
     sections = []
     if outline:
+        supported_ids = set(supported)
         sections = [
-            (section.title, [key for key in section.claim_ids if key in supported])
+            (section.title, [key for key in section.claim_ids if key in supported_ids])
             for section in outline.sections
         ]
     assigned_claims = {key for _, keys in sections for key in keys}
@@ -211,7 +212,7 @@ def render_report(state, outline: ReportOutline | None) -> str:
             lines.append(verified_claim_line(key))
     lines += ["", "## Unresolved contradictions and limitations"]
     for key, review in reviews.items():
-        if key not in supported:
+        if review["status"] != ClaimStatus.SUPPORTED:
             citation = citations(review["supporting_ids"] + review["conflicting_ids"])
             lines.append(
                 f"- **{review['status'].replace('_', ' ')}** — {single_line(claims[key]['statement'])} "

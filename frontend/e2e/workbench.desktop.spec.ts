@@ -80,6 +80,12 @@ test("real login, configuration, approval, evidence and final download", async (
   await expect(page.getByText("Report ready", { exact: true }).first()).toBeVisible();
   expect(interrupted).toBe(true);
   await expect(page.getByRole("heading", { name: "Workflow timeline" })).toBeVisible();
+  const activity = page.getByRole("heading", { name: "Analyst activity" }).locator("..");
+  const west = activity.locator("details").filter({ hasText: "West" });
+  await expect(west.locator("summary")).toContainText("completed");
+  await west.locator("summary").click();
+  await expect(west.getByText(/Round 1/)).toBeVisible();
+  await west.locator("summary").click();
   await page.route("**/reports", async (route) => {
     const response = await route.fetch();
     const versions = await response.json();
