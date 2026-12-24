@@ -9,6 +9,9 @@ export type Review = { claim_id: string; status: string; explanation: string; su
 export type Approval =
   | { stage: "plan"; plan: Plan; analysts: Analyst[] }
   | { stage: "findings"; reviews: Review[]; claims: Claim[]; open_questions: string[] };
+export type ApprovalSubmission =
+  | { action: "approve"; feedback: string; plan?: Plan | null; analysts?: Analyst[] }
+  | { action: "reject" | "research" | "regenerate"; feedback: string };
 export type Evaluation = {
   citation_coverage: number; claim_count: number; source_count: number; issues: string[]; needs_review: boolean;
   relevance?: number; completeness?: number; readability?: number; type?: string;
@@ -41,5 +44,5 @@ export type Findings = { claims: Claim[]; reviews: Review[]; critique: { missing
 export type Configuration = { default_profile: string; profiles: { id: string; provider: string; model: string; context_window?: number; max_output_tokens?: number; request_token_limit?: number; tokens_per_minute?: number | null; requests_per_minute?: number | null; cost_budget_supported?: boolean }[]; modes: Record<Mode, Limits> };
 export type Project = { id: string; name: string };
 export const activeStatuses = new Set<Status>(["pending", "queued", "running"]);
-export const modalStatuses = new Set<Status>(["pending", "queued", "running", "awaiting_feedback"]);
+export const modalStatuses = new Set<Status>([...activeStatuses, "awaiting_feedback"]);
 export const modes: Mode[] = ["quick", "standard", "deep"];

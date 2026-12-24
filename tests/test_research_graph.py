@@ -12,6 +12,7 @@ from research_and_analyst.utils.model_loader import Budget, ResearchLimitError
 from research_and_analyst.workflows.deep_research import (
     aggregate,
     build_research_graph,
+    fact_check,
     write_report,
 )
 from research_and_analyst.workflows.state import ResearchContext
@@ -320,6 +321,58 @@ def test_small_context_batches_preserve_claims_and_cross_publisher_citations():
     assert "fabricated" not in result["final_report"]
     assert sum(role == "analyst" for role, _ in model.calls) == 4
     assert sum(role == "writer" for role, _ in model.calls) == 2
+
+
+def test_fact_check_reassembles_oversized_claim_in_original_order():
+    class OnePassageModel:
+        def __init__(self):
+            self.checked = []
+
+        def fits_payload(self, role, schema, payload):
+            return len(payload["passages"]) == 1
+
+        def ask(self, role, schema, payload, budget):
+            claim = payload["claims"][0]
+            passage = payload["passages"][0]["id"]
+            self.checked.append((claim["id"], passage))
+            return schema.model_validate(
+                {
+                    "reviews": [{
+                        "claim_id": claim["id"],
+                        "status": "supported",
+                        "supporting_ids": [passage, "unavailable"],
+                        "conflicting_ids": [],
+                        "explanation": f"Evidence {passage}",
+                    }]
+                }
+            )
+
+    state = {
+        "mode": "standard",
+        "claims": [
+            {"id": "large", "statement": "Service exists", "evidence_ids": ["A", "B"]},
+            {"id": "small", "statement": "Service runs daily", "evidence_ids": ["A"]},
+        ],
+        "sources": [
+            {"id": "one", "publisher": "transport.gov"},
+            {"id": "two", "publisher": "transit.org"},
+        ],
+        "passages": [
+            {"id": "A", "source_id": "one", "text": "First"},
+            {"id": "B", "source_id": "two", "text": "Second"},
+        ],
+    }
+    model = OnePassageModel()
+    runtime = SimpleNamespace(context=SimpleNamespace(model=model, budget=Budget(limits())))
+
+    reviews = fact_check(state, runtime)["reviews"]
+
+    assert model.checked == [("small", "A"), ("large", "A"), ("large", "B")]
+    large, small = reviews
+    assert large["claim_id"] == "large" and large["status"] == "supported"
+    assert large["supporting_ids"] == ["A", "B"]
+    assert large["explanation"] == "Evidence A Evidence B"
+    assert small["claim_id"] == "small" and small["status"] == "partially_supported"
 
 
 def test_approval_resume_applies_feedback_after_rebuilding_runtime():

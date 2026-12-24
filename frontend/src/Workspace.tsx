@@ -12,7 +12,7 @@ import { Evidence } from "./features/Evidence";
 import { cost, date } from "./features/History";
 import { useRunStream } from "./features/stream";
 import { usePreferences } from "./stores/preferences";
-import { evaluationStatus, modalStatuses, researchTitle, type Run } from "./types";
+import { evaluationStatus, modalStatuses, researchTitle, type ApprovalSubmission, type Run } from "./types";
 import { ResearchActions } from "./components/ResearchActions";
 
 const Reports = lazy(() => import("./features/Reports").then((module) => ({ default: module.Reports })));
@@ -23,6 +23,17 @@ const tabs = [
   ["activity", "Activity", ActivityIcon], ["sources", "Sources", BookOpen], ["report", "Report", FileText],
   ["evaluation", "Evaluation", ChartNoAxesColumnIncreasing], ["usage", "Usage", Zap],
 ] as const;
+type ResearchAction =
+  | { path: "/cancel" | "/retry"; body?: never }
+  | { path: "/feedback"; body: ApprovalSubmission }
+  | { path: "/revisions"; body: { feedback: string } };
+
+const connectionLabels = {
+  live: "Live updates connected",
+  reconnecting: "Reconnecting · checking status",
+  connecting: "Connecting to updates",
+};
+
 export function Workspace() {
   const { runId = "" } = useParams();
   const [params, setParams] = useSearchParams();
@@ -32,11 +43,11 @@ export function Workspace() {
   const { query, active, connection } = useRunStream(runId);
   const cache = useQueryClient();
   const [cancel, setCancel] = useState(false);
-  const [reject, setReject] = useState<object | null>(null);
+  const [reject, setReject] = useState<ApprovalSubmission | null>(null);
   const context = usePreferences((state) => state.context);
   const setContext = usePreferences((state) => state.set);
   const action = useMutation({
-    mutationFn: ({ path, body }: { path: string; body?: unknown }) => post<Run>("/research/" + runId + path, body),
+    mutationFn: ({ path, body }: ResearchAction) => post<Run>("/research/" + runId + path, body),
     onSuccess: (data, request) => {
       cache.setQueryData(runKey(runId), data); void cache.invalidateQueries({ queryKey: runsKey });
       setCancel(false); setReject(null);
@@ -48,7 +59,11 @@ export function Workspace() {
   if (query.isPending) return <Skeleton label="Loading research session" />;
   if (query.isError && !run) return <ErrorState message={query.error.message} retry={() => void query.refetch()} />;
   if (!run) return <ErrorState message="This research session is unavailable." />;
-  const displayStage = run.status === "completed" && run.latest_report_approved_at ? "Report approved" : run.status === "completed" && run.latest_evaluation_approved_at ? "Evaluation approved" : stageName(run.stage);
+  const completed = run.status === "completed";
+  let displayStage: string;
+  if (completed && run.latest_report_approved_at) displayStage = "Report approved";
+  else if (completed && run.latest_evaluation_approved_at) displayStage = "Evaluation approved";
+  else displayStage = stageName(run.stage);
   return <>
     <PageHeading eyebrow="Research session" title={researchTitle(run)} description={run.title ? run.topic + " · " + displayStage : displayStage}
       actions={<div className="actions">
@@ -58,7 +73,7 @@ export function Workspace() {
         {run.status === "failed" && <Button variant="outline" disabled={action.isPending} onClick={() => action.mutate({ path: "/retry" })}><RotateCcw size={16} />Retry</Button>}
       </div>} />
     <div className="actions session-meta"><Status value={run.status} /><span className="tag">{run.mode} research</span><small>Started {date(run.created_at)}</small>
-      {active && <small role="status">{connection === "live" ? "Live updates connected" : connection === "reconnecting" ? "Reconnecting · checking status" : "Connecting to updates"}</small>}
+      {active && <small role="status">{connectionLabels[connection]}</small>}
     </div>
     {(run.error || query.error) && <ErrorState message={run.error ?? query.error?.message ?? ""} retry={query.error ? () => void query.refetch() : undefined} />}
     <div className={"session-layout " + (context ? "with-context" : "")}>
@@ -67,7 +82,7 @@ export function Workspace() {
         <Tabs.Content value="activity" className="stack">
           {run.status === "awaiting_feedback" && run.approval && <Approval key={run.approval.stage + JSON.stringify(run.approval)} approval={run.approval}
             limits={run.limits} busy={action.isPending} onEvidence={evidence} submit={(body) => {
-              if ("action" in body && body.action === "reject") setReject(body);
+              if (body.action === "reject") setReject(body);
               else action.mutate({ path: "/feedback", body });
             }} />}
           <Activity run={run} active={active} />

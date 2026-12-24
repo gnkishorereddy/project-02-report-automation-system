@@ -14,7 +14,12 @@ from research_and_analyst.database.models import (
     ResearchRun,
 )
 from research_and_analyst.research.evidence import redact
-from research_and_analyst.schemas.research import Approval, Limits
+from research_and_analyst.schemas.research import (
+    CANCELLABLE_RUN_STATUSES,
+    Approval,
+    JobAction,
+    Limits,
+)
 from research_and_analyst.utils.model_loader import ModelLoader
 from research_and_analyst.workflows.limits import get_limits
 
@@ -24,7 +29,7 @@ class ResearchConflict(ValueError):
 
 
 def add_job(
-    db: Session, run: ResearchRun, action: str, payload: dict | None = None
+    db: Session, run: ResearchRun, action: JobAction, payload: dict | None = None
 ) -> ResearchJob:
     """Create a pending job and clear the research session's previous error."""
     run.status = "pending"
@@ -169,7 +174,7 @@ def retry_research(db: Session, run: ResearchRun):
 
 def cancel_research(db: Session, run: ResearchRun):
     """Mark an active run and its waiting jobs as cancelled."""
-    if run.status not in {"pending", "queued", "running", "awaiting_feedback"}:
+    if run.status not in CANCELLABLE_RUN_STATUSES:
         raise ResearchConflict("This research session has already finished.")
     run.status, run.stage, run.approval = "cancelled", "cancelled", None
     for job in db.scalars(

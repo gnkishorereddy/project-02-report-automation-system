@@ -4,7 +4,9 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
-from langgraph.types import Command
+from langchain_core.runnables import RunnableConfig
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.types import Command, StateSnapshot
 from langsmith import tracing_context
 from sqlalchemy import select
 
@@ -20,15 +22,13 @@ from research_and_analyst.reporting.storage import ReportStorage
 from research_and_analyst.research.tools import WebSearch
 from research_and_analyst.schemas.research import Limits, Mode
 from research_and_analyst.utils.model_loader import (
-    Budget,
     ModelGateway,
     ModelLoader,
     ModelRateLimitError,
-    ResearchLimitError,
 )
 from research_and_analyst.workflows.deep_research import build_research_graph
-from research_and_analyst.workflows.limits import get_limits
-from research_and_analyst.workflows.state import ResearchContext
+from research_and_analyst.workflows.limits import Budget, ResearchLimitError, get_limits
+from research_and_analyst.workflows.state import ResearchContext, ResearchState
 
 
 def lock_run(db, run_id: str):
@@ -108,12 +108,13 @@ def execute_locked(
         job.status, job.updated_at = "running", datetime.now(UTC)
         run.status, run.error = "running", None
         run_id, action, payload = run.id, job.action, job.payload
-        topic, instructions, mode, profile = (
-            run.topic,
-            run.instructions,
-            Mode(run.mode),
-            run.model_profile,
-        )
+        mode = Mode(run.mode)
+        profile = run.model_profile
+        initial_input: ResearchState = {
+            "topic": run.topic,
+            "mode": mode.value,
+            "instructions": run.instructions,
+        }
         previous_usage = run.usage or {}
         limits = (
             Limits.model_validate(run.limits)
@@ -121,11 +122,11 @@ def execute_locked(
             else get_limits(settings, mode)
         )
         supplied = [
-            entry.source
-            for entry in db.scalars(
-                select(EvidenceRecord).where(EvidenceRecord.run_id == run_id)
+            source
+            for source in db.scalars(
+                select(EvidenceRecord.source).where(EvidenceRecord.run_id == run_id)
             )
-            if "user_provided_content" in entry.source.get("credibility_indicators", [])
+            if "user_provided_content" in source.get("credibility_indicators", [])
         ]
 
     def cancelled():
@@ -139,7 +140,7 @@ def execute_locked(
     trace = ResearchTrace(settings, run_id, job_id, mode.value)
     try:
         graph = build_research_graph(checkpointer)
-        config = {
+        config: RunnableConfig = {
             "configurable": {"thread_id": run_id},
             "recursion_limit": limits.graph_steps,
             "max_concurrency": settings.research_concurrency,
@@ -172,9 +173,7 @@ def execute_locked(
             job_id,
             action,
             payload,
-            topic=topic,
-            mode=mode,
-            instructions=instructions,
+            initial_input,
         )
 
         if command is not None or (
@@ -204,27 +203,32 @@ def execute_locked(
 
 
 def _prepare_checkpoint(
-    graph, config, snapshot, job_id, action, payload, *, topic, mode, instructions
-):
-    """Prepare a new input or apply a pending decision to the existing checkpoint."""
-    command = None
-    if not snapshot.values and action == "start":
-        command = {"topic": topic, "mode": mode.value, "instructions": instructions}
-    elif action == "resume" and snapshot.values.get("last_decision_id") != job_id:
+    graph: CompiledStateGraph,
+    config: RunnableConfig,
+    snapshot: StateSnapshot,
+    job_id: str,
+    action: str,
+    payload: dict,
+    initial_input: ResearchState,
+) -> tuple[ResearchState | Command | None, StateSnapshot]:
+    """Return graph input or apply an unprocessed revision to the checkpoint."""
+    if action == "start":
+        return (None if snapshot.values else initial_input), snapshot
+    if action not in {"resume", "revise"} or snapshot.values.get("last_decision_id") == job_id:
+        return None, snapshot
+    if action == "resume":
         if not checkpoint_interrupt(snapshot):
             raise ValueError("The research session is not awaiting a decision")
-        command = Command(resume=payload | {"decision_id": job_id})
-    elif action == "revise" and snapshot.values.get("last_decision_id") != job_id:
-        graph.update_state(
-            config,
-            {
-                "revision_feedback": payload.get("feedback", ""),
-                "last_decision_id": job_id,
-            },
-            as_node="revise_report",
-        )
-        snapshot = graph.get_state(config)
-    return command, snapshot
+        return Command(resume=payload | {"decision_id": job_id}), snapshot
+    graph.update_state(
+        config,
+        {
+            "revision_feedback": payload.get("feedback", ""),
+            "last_decision_id": job_id,
+        },
+        as_node="revise_report",
+    )
+    return None, graph.get_state(config)
 
 
 def save_research_result(sessions, settings, run_id, job_id, snapshot, context, trace):

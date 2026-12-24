@@ -1,7 +1,7 @@
 import { Check, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Button, IconButton, Status } from "../components/ui";
-import type { Analyst, Approval as ApprovalType, Claim, Limits, Plan, Review } from "../types";
+import type { Analyst, Approval as ApprovalType, ApprovalSubmission, Claim, Limits, Plan, Review } from "../types";
 
 const emptyAnalyst: Analyst = { role: "", expertise: "", objective: "", questions: [""] };
 export function ClaimCards({ claims, reviews, onEvidence }: { claims: Claim[]; reviews: Review[]; onEvidence: (id: string) => void }) {
@@ -16,7 +16,7 @@ export function ClaimCards({ claims, reviews, onEvidence }: { claims: Claim[]; r
 }
 export function Approval({ approval, busy, limits, submit, onEvidence }: {
   approval: ApprovalType; busy: boolean; limits: Limits | null;
-  submit: (body: object) => void; onEvidence: (id: string) => void;
+  submit: (body: ApprovalSubmission) => void; onEvidence: (id: string) => void;
 }) {
   const [plan, setPlan] = useState<Plan | null>(approval.stage === "plan" ? approval.plan : null);
   const [analysts, setAnalysts] = useState<Analyst[]>(approval.stage === "plan" ? approval.analysts : []);

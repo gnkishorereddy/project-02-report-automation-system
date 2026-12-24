@@ -8,6 +8,7 @@ from research_and_analyst.schemas.research import Findings, QuerySet
 from research_and_analyst.utils.model_loader import (
     Budget,
     ModelGateway,
+    ModelRateLimitError,
     RateWindow,
     ResearchLimitError,
     input_tokens,
@@ -114,6 +115,39 @@ def test_rate_limit_respects_retry_after(monkeypatch):
     assert budget.usage["tokens"] == 30
 
 
+def test_exhausted_provider_rate_limit_refunds_tokens_but_records_attempts(monkeypatch):
+    class RateLimit(Exception):
+        status_code = 429
+        response = SimpleNamespace(headers={"retry-after": "0"})
+
+    class Model:
+        def with_structured_output(self, schema, include_raw):
+            return self
+
+        def invoke(self, messages, config):
+            raise RateLimit()
+
+    profile = ModelConfig(provider="groq", model_name="offline")
+    loader = SimpleNamespace(
+        catalog=SimpleNamespace(llm={"groq": profile}),
+        profile_for=lambda **kw: "groq",
+        load_llm=lambda **kw: Model(),
+    )
+    waits = []
+    budget = Budget(limits())
+    monkeypatch.setattr(budget, "wait_for_rate_limit", waits.append)
+
+    with pytest.raises(ModelRateLimitError, match="groq rate limit reached") as error:
+        ModelGateway(loader).ask("queries", QuerySet, {"topic": "transit"}, budget)
+
+    assert isinstance(error.value.__cause__, RateLimit)
+    assert waits == [1.0, 1.0]
+    assert budget.usage["tokens"] == 0
+    assert budget.usage["model_calls"] == 2
+    usage = budget.usage["model_breakdown"]["queries:groq:offline"]
+    assert usage["retries"] == 1 and usage["failures"] == 2
+
+
 def test_provider_permission_error_is_recorded_without_retry():
     calls = []
 
@@ -176,6 +210,19 @@ def test_batches_fit_the_configured_model_request_limit():
     assert [len(group) for group in groups] == [2, 2]
     assert [passage for group in groups for passage in group] == passages
     assert not gateway.fits_payload("analyst", Findings, payload(passages))
+
+
+def test_batching_preserves_fit_checks_and_rejects_an_oversized_item():
+    checks = []
+
+    def fits(group):
+        checks.append(group.copy())
+        return sum(group) <= 4
+
+    assert token_batches([1, 2, 4, 1], fits, maximum=2) == [[1, 2], [4], [1]]
+    assert checks == [[1], [1, 2], [4], [4, 1], [1]]
+    with pytest.raises(ResearchLimitError, match="A single research item exceeds"):
+        token_batches([5], fits)
 
 
 def test_rate_window_is_shared_only_by_paced_calls_to_the_same_model(monkeypatch):

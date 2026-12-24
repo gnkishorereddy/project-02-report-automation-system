@@ -6,7 +6,8 @@ from threading import Lock
 from typing import Annotated, TypedDict
 
 from research_and_analyst.research.tools import SearchBackend
-from research_and_analyst.utils.model_loader import Budget, ModelGateway
+from research_and_analyst.utils.model_loader import ModelGateway
+from research_and_analyst.workflows.limits import Budget
 
 
 @dataclass

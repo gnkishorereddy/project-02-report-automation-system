@@ -13,6 +13,8 @@ from research_and_analyst.research.quality import (
     validate_reviews,
 )
 from research_and_analyst.schemas.research import (
+    MAX_REPORT_SECTIONS,
+    MAX_SECTION_CLAIMS,
     AnalystTeam,
     Approval,
     ClaimReview,
@@ -20,7 +22,6 @@ from research_and_analyst.schemas.research import (
     FactCheck,
     ReportOutline,
     ReportReview,
-    ReportSection,
     ResearchCritique,
     ResearchPlan,
 )
@@ -301,11 +302,11 @@ def fact_check(state: ResearchState, runtime: Runtime[ResearchContext]):
     """Verify claims against cited passages in bounded batches and validate verdicts."""
     ctx = runtime.context
     passages = {item["id"]: item for item in state["passages"]}
-    verified_reviews = []
+    by_claim = {}
     claims = state["claims"]
     cross_verify = state["mode"] != "quick"
 
-    def evidence_for(group):
+    def evidence_for(group: list[dict]) -> list[dict]:
         return list(
             {
                 key: passages[key]
@@ -314,10 +315,10 @@ def fact_check(state: ResearchState, runtime: Runtime[ResearchContext]):
             }.values()
         )
 
-    def payload(group):
+    def payload(group: list[dict]) -> dict:
         return {"claims": group, "passages": evidence_for(group)}
 
-    def fits(group):
+    def fits(group: list[dict]) -> bool:
         return ctx.model.fits_payload("fact_check", FactCheck, payload(group))
 
     regular_claims = []
@@ -331,33 +332,39 @@ def fact_check(state: ResearchState, runtime: Runtime[ResearchContext]):
     for group in token_batches(regular_claims, fits, maximum=2):
         request = payload(group)
         reviewed = ctx.model.ask("fact_check", FactCheck, request, ctx.budget)
-        verified_reviews.extend(
-            validate_reviews(
-                group,
-                reviewed.reviews,
-                request["passages"],
-                state["sources"],
-                cross_verify=cross_verify,
-            )
-        )
+        for verdict in validate_reviews(
+            group,
+            reviewed.reviews,
+            request["passages"],
+            state["sources"],
+            cross_verify=cross_verify,
+        ):
+            by_claim[verdict["claim_id"]] = verdict
 
     for claim in oversized_claims:
-        verified_reviews.extend(
-            verify_large_claim(
-                claim, evidence_for([claim]), state["sources"], cross_verify, ctx
-            )
+        (verdict,) = verify_large_claim(
+            claim, evidence_for([claim]), state["sources"], cross_verify, ctx
         )
+        by_claim[verdict["claim_id"]] = verdict
 
-    by_claim = {review["claim_id"]: review for review in verified_reviews}
     return {
         "reviews": [by_claim[claim["id"]] for claim in claims],
         "usage": ctx.budget.snapshot(),
     }
 
 
-def verify_large_claim(claim, evidence, sources, cross_verify, ctx):
+def verify_large_claim(
+    claim: dict,
+    evidence: list[dict],
+    sources: list[dict],
+    cross_verify: bool,
+    ctx: ResearchContext,
+) -> list[dict]:
     """Verify evidence in smaller batches when a single claim exceeds the model limit."""
-    partial_reviews = []
+    support = {}
+    conflicts = {}
+    statuses = set()
+    explanations = []
 
     def partial_payload(group):
         return {
@@ -374,26 +381,15 @@ def verify_large_claim(claim, evidence, sources, cross_verify, ctx):
         reviewed = ctx.model.ask(
             "fact_check", FactCheck, partial_payload(group), ctx.budget
         )
-        partial_reviews.extend(
-            validate_reviews(
-                [claim],
-                reviewed.reviews,
-                group,
-                sources,
-                cross_verify=False,
-            )
+        (verdict,) = validate_reviews(
+            [claim], reviewed.reviews, group, sources, cross_verify=False
         )
-    supporting = list(
-        dict.fromkeys(
-            key for review in partial_reviews for key in review["supporting_ids"]
-        )
-    )[:8]
-    conflicting = list(
-        dict.fromkeys(
-            key for review in partial_reviews for key in review["conflicting_ids"]
-        )
-    )[:8]
-    statuses = {review["status"] for review in partial_reviews}
+        support.update(dict.fromkeys(verdict["supporting_ids"]))
+        conflicts.update(dict.fromkeys(verdict["conflicting_ids"]))
+        statuses.add(verdict["status"])
+        explanations.append(verdict["explanation"])
+    supporting = list(support)[:8]
+    conflicting = list(conflicts)[:8]
     if conflicting:
         status = ClaimStatus.CONTRADICTED
     elif supporting and ClaimStatus.SUPPORTED in statuses:
@@ -409,8 +405,7 @@ def verify_large_claim(claim, evidence, sources, cross_verify, ctx):
         status=status,
         supporting_ids=supporting,
         conflicting_ids=conflicting,
-        explanation=" ".join(review["explanation"] for review in partial_reviews)[:1400]
-        or "No evidence assessment was returned.",
+        explanation=" ".join(explanations)[:1400] or "No evidence assessment was returned.",
     )
     return validate_reviews(
         [claim], [combined], evidence, sources, cross_verify=cross_verify
@@ -487,20 +482,18 @@ def write_report(state: ResearchState, runtime: Runtime[ResearchContext]):
             key = section.title.casefold().strip()
             _, claim_ids = sections.setdefault(key, (section.title, {}))
             for claim_id in section.claim_ids:
-                if len(claim_ids) >= 20:
+                if len(claim_ids) >= MAX_SECTION_CLAIMS:
                     break
                 if claim_id in allowed:
                     claim_ids[claim_id] = None
     combined_sections = [
-        ReportSection(title=section_title, claim_ids=list(claim_ids))
+        {"title": section_title, "claim_ids": list(claim_ids)}
         for section_title, claim_ids in sections.values()
         if claim_ids
-    ][:10]
-    outline = (
-        ReportOutline(title=title, sections=combined_sections)
-        if combined_sections
-        else None
-    )
+    ][:MAX_REPORT_SECTIONS]
+    outline = None
+    if combined_sections:
+        outline = ReportOutline.model_validate({"title": title, "sections": combined_sections})
     return {
         "final_report": render_report(state, outline),
         "usage": ctx.budget.snapshot(),

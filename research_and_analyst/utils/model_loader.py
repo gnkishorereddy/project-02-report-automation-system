@@ -1,12 +1,10 @@
-"""Load LLM providers and manage model invocation, token budgets and rate limits."""
+"""Load LLM providers and manage model invocation, retries, and rate limits."""
 
 import json
 from collections import deque
-from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import dataclass, field
 from threading import Lock
-from time import monotonic, sleep
+from time import monotonic
 from typing import TypeVar
 
 from langchain_core.language_models import BaseChatModel
@@ -24,7 +22,9 @@ from research_and_analyst.config.settings import (
 )
 from research_and_analyst.logger import GLOBAL_LOGGER
 from research_and_analyst.prompt_lib.deep_research import BASE, PROMPT_VERSION, PROMPTS
-from research_and_analyst.schemas.research import Limits
+
+# Keep the original budget imports available to existing callers.
+from research_and_analyst.workflows.limits import Budget, ResearchLimitError  # noqa: F401
 
 
 def _credential(value: SecretStr | None, name: str) -> str:
@@ -185,10 +185,6 @@ class ModelLoader:
 T = TypeVar("T", bound=BaseModel)
 
 
-class ResearchLimitError(RuntimeError):
-    """Signal that a research resource or time limit has been reached."""
-
-
 class ModelOutputError(RuntimeError):
     """Signal failure to obtain a valid structured response from a model."""
 
@@ -203,176 +199,12 @@ def input_tokens(role: str, schema: type[BaseModel], payload: dict) -> int:
     """Conservatively estimate input size including the prompt and output schema."""
     system = f"{BASE}\n\n{PROMPTS[role]}"
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return _input_size(system, data, schema)
+
+
+def _input_size(system: str, data: str, schema: type[BaseModel]) -> int:
+    """Estimate the request from the exact serialized messages and response schema."""
     return len((system + data + json.dumps(schema.model_json_schema())).encode()) + 64
-
-
-@dataclass
-class Budget:
-    """Track and enforce shared research resource budgets across workflow nodes."""
-
-    limits: Limits
-    usage: dict = field(default_factory=dict)
-    cancelled: Callable[[], bool] | None = None
-    _lock: Lock = field(default_factory=Lock)
-    _started: float = field(default_factory=monotonic)
-
-    def check(self):
-        """Stop execution when cancellation or the time budget is reached."""
-        if self.cancelled and self.cancelled():
-            raise ResearchLimitError("Research cancelled")
-        if (
-            self.usage.get("seconds", 0) + monotonic() - self._started
-            >= self.limits.timeout_seconds
-        ):
-            raise ResearchLimitError("Research time budget exhausted")
-
-    def wait_for_rate_limit(self, seconds: float):
-        """Wait for capacity while checking cancellation and the remaining deadline."""
-        remaining = (
-            self.limits.timeout_seconds
-            - self.usage.get("seconds", 0)
-            - (monotonic() - self._started)
-        )
-        if seconds >= remaining:
-            raise ResearchLimitError(
-                "Model rate limit wait exceeds the remaining research time budget. Retry or use another model."
-            )
-        deadline = monotonic() + seconds
-        while monotonic() < deadline:
-            self.check()
-            sleep(min(1.0, max(0.0, deadline - monotonic())))
-        self.check()
-
-    def reserve_model(self, profile: ModelConfig, input_tokens: int):
-        """Reserve request tokens and estimated cost before calling a model."""
-        self.check()
-        reserved = input_tokens + profile.max_output_tokens
-        if reserved > profile.request_token_limit:
-            raise ResearchLimitError("Model request token budget exhausted")
-        known_price = (
-            profile.input_usd_per_million is not None
-            and profile.output_usd_per_million is not None
-        )
-        cost = (
-            self.cost(profile, input_tokens, profile.max_output_tokens)
-            if known_price
-            else None
-        )
-        with self._lock:
-            if self.usage.get("tokens", 0) + reserved > self.limits.max_tokens:
-                raise ResearchLimitError("Research token budget exhausted")
-            cap = self.limits.max_cost_usd
-            if cap is not None and (
-                cost is None or self.usage.get("cost_usd", 0) + cost > cap
-            ):
-                raise ResearchLimitError(
-                    "Model pricing is missing or research cost budget exhausted"
-                )
-            self.usage["tokens"] = self.usage.get("tokens", 0) + reserved
-            self.usage["model_calls"] = self.usage.get("model_calls", 0) + 1
-            self.usage["unpriced_calls"] = self.usage.get("unpriced_calls", 0) + int(
-                cost is None
-            )
-            if cost is not None:
-                self.usage["cost_usd"] = self.usage.get("cost_usd", 0) + cost
-        return reserved, cost
-
-    @staticmethod
-    def cost(profile: ModelConfig, input_tokens: int, output_tokens: int) -> float:
-        """Calculate the estimated model cost using configured token prices."""
-        return (
-            input_tokens * (profile.input_usd_per_million or 0)
-            + output_tokens * (profile.output_usd_per_million or 0)
-        ) / 1_000_000
-
-    def settle_model(
-        self,
-        profile: ModelConfig,
-        reservation: tuple[int, float | None],
-        metadata: dict,
-        duration: float,
-        *,
-        rate_limited: bool = False,
-    ):
-        """Reconcile reserved usage with observed tokens and provider rejection outcomes."""
-        with self._lock:
-            self.usage["model_seconds"] = self.usage.get("model_seconds", 0) + duration
-            if rate_limited:
-                # A rejected request has no generated tokens to charge to this run.
-                self.usage["tokens"] -= reservation[0]
-                if reservation[1] is None:
-                    self.usage["unpriced_calls"] -= 1
-                else:
-                    self.usage["cost_usd"] -= reservation[1]
-                return
-            if not metadata or not metadata.get("total_tokens"):
-                return
-            input_tokens = metadata.get("input_tokens", 0)
-            output_tokens = metadata.get("output_tokens", 0)
-            self.usage["tokens"] += metadata["total_tokens"] - reservation[0]
-            self.usage["input_tokens"] = (
-                self.usage.get("input_tokens", 0) + input_tokens
-            )
-            self.usage["output_tokens"] = (
-                self.usage.get("output_tokens", 0) + output_tokens
-            )
-            if reservation[1] is not None:
-                self.usage["cost_usd"] += (
-                    self.cost(profile, input_tokens, output_tokens) - reservation[1]
-                )
-
-    def record_model(
-        self,
-        role: str,
-        profile: ModelConfig,
-        *,
-        retry: bool,
-        success: bool,
-        duration: float,
-        metadata: dict,
-    ):
-        """Record provider and role-level calls, retries, failures and timing."""
-        with self._lock:
-            breakdown = self.usage.setdefault("model_breakdown", {})
-            key = f"{role}:{profile.provider}:{profile.model_name}"
-            entry = breakdown.setdefault(
-                key,
-                {"calls": 0, "retries": 0, "failures": 0, "seconds": 0.0, "tokens": 0},
-            )
-            entry["calls"] += 1
-            entry["retries"] += int(retry)
-            entry["failures"] += int(not success)
-            entry["seconds"] += duration
-            entry["tokens"] += metadata.get("total_tokens", 0)
-
-    def reserve_tool(self):
-        """Reserve a search call within the tool-call budget."""
-        self.check()
-        with self._lock:
-            calls = self.usage.get("tool_calls", 0)
-            if calls >= self.limits.tool_calls:
-                return False
-            self.usage["tool_calls"] = calls + 1
-            return True
-
-    def record_tool(self, duration: float, success: bool):
-        """Record the outcome and duration of a search operation."""
-        with self._lock:
-            self.usage["tool_seconds"] = self.usage.get("tool_seconds", 0) + duration
-            key = "tool_successes" if success else "tool_failures"
-            self.usage[key] = self.usage.get(key, 0) + 1
-
-    def snapshot(self) -> dict:
-        """Return a thread-safe copy of the current resource usage."""
-        with self._lock:
-            breakdown = {
-                key: entry.copy()
-                for key, entry in self.usage.get("model_breakdown", {}).items()
-            }
-            return self.usage | {
-                "seconds": self.usage.get("seconds", 0) + monotonic() - self._started,
-                "model_breakdown": breakdown,
-            }
 
 
 class RateWindow:
@@ -466,7 +298,7 @@ class ModelGateway:
         attempts = [preferred, fallback or preferred]
         system = f"{BASE}\n\n{PROMPTS[role]}"
         data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        estimated_input = input_tokens(role, schema, payload)
+        estimated_input = _input_size(system, data, schema)
         last_error: Exception | None = None
 
         for number, name in enumerate(attempts):
@@ -486,8 +318,9 @@ class ModelGateway:
                     )
                 reservation = budget.reserve_model(profile, estimated_input)
                 start = monotonic()
-                admission = [start, reservation[0]]
+                admission = None
                 if window:
+                    admission = [start, reservation[0]]
                     window.calls.append(admission)
                 metadata = {}
                 success = False
@@ -515,22 +348,18 @@ class ModelGateway:
                     parsed = schema.model_validate(result["parsed"])
                     success = True
                     return parsed
-                except (
-                    ValueError,
-                    ModelOutputError,
-                    TimeoutError,
-                    ConnectionError,
-                ) as exc:
-                    last_error = exc
                 except Exception as exc:
-                    provider_delay = _provider_retry_delay(exc)
-                    if provider_delay is None:
+                    if isinstance(exc, (ValueError, ModelOutputError, TimeoutError, ConnectionError)):
+                        delay = 0.0
+                    else:
+                        delay = _provider_retry_delay(exc)
+                    if delay is None:
                         raise
                     last_error = exc
-                    retry_delay = provider_delay
+                    retry_delay = delay
                 finally:
                     duration = monotonic() - start
-                    if window:
+                    if admission is not None:
                         if retry_delay:
                             admission[1] = 0
                         elif metadata.get("total_tokens"):

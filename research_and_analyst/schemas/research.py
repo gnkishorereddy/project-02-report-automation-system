@@ -5,6 +5,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+JobAction = Literal["start", "resume", "revise"]
+CANCELLABLE_RUN_STATUSES = frozenset({"pending", "queued", "running", "awaiting_feedback"})
+
 ShortText = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
 ]
@@ -137,16 +140,20 @@ class FactCheck(Structured):
     reviews: list[ClaimReview] = Field(max_length=20)
 
 
+MAX_REPORT_SECTIONS = 10
+MAX_SECTION_CLAIMS = 20
+
+
 class ReportSection(Structured):
     # A named report section containing verified claim identifiers.
     title: ShortText
-    claim_ids: list[str] = Field(max_length=20)
+    claim_ids: list[str] = Field(max_length=MAX_SECTION_CLAIMS)
 
 
 class ReportOutline(Structured):
     # The generated title and report section structure.
     title: ShortText
-    sections: list[ReportSection] = Field(min_length=1, max_length=10)
+    sections: list[ReportSection] = Field(min_length=1, max_length=MAX_REPORT_SECTIONS)
 
 
 class ReportReview(Structured):

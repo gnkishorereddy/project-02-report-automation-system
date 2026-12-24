@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import TypeVar
 
-from research_and_analyst.utils.model_loader import ResearchLimitError
+from research_and_analyst.workflows.limits import ResearchLimitError
 
 T = TypeVar("T")
 
@@ -15,10 +15,11 @@ def token_batches(
     batch: list[T] = []
     batches: list[list[T]] = []
     for item in items:
-        candidate = [*batch, item]
-        if (maximum is None or len(candidate) <= maximum) and fits(candidate):
-            batch = candidate
-            continue
+        if maximum is None or len(batch) + 1 <= maximum:
+            candidate = [*batch, item]
+            if fits(candidate):
+                batch = candidate
+                continue
         if batch:
             batches.append(batch)
         batch = [item]

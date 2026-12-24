@@ -2,6 +2,7 @@
 
 import json
 from base64 import b64encode
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
@@ -14,6 +15,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import and_, delete, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
 
 from research_and_analyst.api.dependencies import (
     Database,
@@ -66,13 +68,18 @@ from research_and_analyst.database.repository import (
 from research_and_analyst.reporting.storage import ReportStorage
 from research_and_analyst.research.evidence import digest, make_source, select_passages
 from research_and_analyst.research.parsers import MAX_BYTES, parse_document
-from research_and_analyst.schemas.research import Approval, Mode
+from research_and_analyst.schemas.research import (
+    CANCELLABLE_RUN_STATUSES,
+    Approval,
+    Mode,
+)
 from research_and_analyst.utils.model_loader import ModelLoader
 from research_and_analyst.workflows.limits import get_limits
 
 router = APIRouter(prefix="/api/v1")
 PAGE = Annotated[int, Query(ge=0, le=10000)]
 SIZE = Annotated[int, Query(ge=1, le=100)]
+EVENT_STOP_STATUSES = frozenset({"completed", "failed", "cancelled", "awaiting_feedback"})
 
 
 @router.post("/auth/register", response_model=AccountView, status_code=201)
@@ -321,7 +328,7 @@ def rename_research(
 def remove_research(db: Database, user: ApiUser, run_id: UUID):
     """Soft-delete a finished research session from the workspace."""
     run = get_owned_run(db, user.id, run_id, lock=True)
-    if run.status in {"pending", "queued", "running", "awaiting_feedback"}:
+    if run.status in CANCELLABLE_RUN_STATUSES:
         raise HTTPException(409, "Cancel the active session before removing it.")
     run.deleted_at = datetime.now(UTC)
     db.commit()
@@ -568,36 +575,36 @@ async def events(request: Request, db: Database, user: ApiUser, run_id: UUID):
     sessions = request.app.state.sessions
     db.close()
 
-    def read():
+    return StreamingResponse(
+        _research_event_stream(request, sessions, owner_key, run_key),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
+async def _research_event_stream(
+    request: Request, sessions: sessionmaker, owner_key: int, run_key: str
+) -> AsyncIterator[str]:
+    """Read each update in its own session and send changes or keepalives."""
+
+    def read() -> dict | None:
         with sessions() as connection:
             run = owned_run(connection, owner_key, run_key)
             return RunView.model_validate(run).model_dump(mode="json") if run else None
 
-    async def stream():
-        previous = None
-        for _ in range(120):
-            if await request.is_disconnected():
-                break
-            state = await anyio.to_thread.run_sync(read)
-            if state is None:
-                break
-            message = json.dumps(state, ensure_ascii=False)
-            if message != previous:
-                yield f"id: {state['updated_at']}\ndata: {message}\n\n"
-                previous = message
-            else:
-                yield ": keepalive\n\n"
-            if state["status"] in {
-                "completed",
-                "failed",
-                "cancelled",
-                "awaiting_feedback",
-            }:
-                break
-            await anyio.sleep(2)
-
-    return StreamingResponse(
-        stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
+    previous = None
+    for _ in range(120):
+        if await request.is_disconnected():
+            break
+        state = await anyio.to_thread.run_sync(read)
+        if state is None:
+            break
+        message = json.dumps(state, ensure_ascii=False)
+        if message != previous:
+            yield f"id: {state['updated_at']}\ndata: {message}\n\n"
+            previous = message
+        else:
+            yield ": keepalive\n\n"
+        if state["status"] in EVENT_STOP_STATUSES:
+            break
+        await anyio.sleep(2)

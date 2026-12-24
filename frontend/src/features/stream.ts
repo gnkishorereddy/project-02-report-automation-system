@@ -16,11 +16,15 @@ export function useRunStream(id: string) {
     queryKey: runKey(id),
     queryFn: ({ signal }) => api<Run>("/research/" + id, { signal }),
     structuralSharing: (current, update) => freshest(current as Run | undefined, update as Run),
-    refetchInterval: (value) => value.state.data && activeStatuses.has(value.state.data.status) ? (connection === "live" ? 12000 : 2500) : false,
+    refetchInterval: ({ state }) => {
+      if (!state.data || !activeStatuses.has(state.data.status)) return false;
+      return connection === "live" ? 12000 : 2500;
+    },
   });
   const active = !!query.data && activeStatuses.has(query.data.status);
   useEffect(() => {
     if (!active) return;
+    const key = runKey(id);
     let stream: EventSource | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
@@ -35,16 +39,20 @@ export function useRunStream(id: string) {
           const next: Run = JSON.parse(message.data);
           if (next.id !== id || !next.status) return;
           attempts = 0;
-          cache.setQueryData<Run>(runKey(id), (current) => freshest(current, next));
+          cache.setQueryData<Run>(key, (current) => freshest(current, next));
           if (!activeStatuses.has(next.status)) { stream?.close(); void cache.invalidateQueries({ queryKey: runsKey }); }
-        } catch { void cache.invalidateQueries({ queryKey: runKey(id) }); }
+        } catch {
+          void cache.invalidateQueries({ queryKey: key });
+        }
       };
       stream.onerror = () => {
         stream?.close();
         if (stopped) return;
         setConnection("reconnecting");
-        void cache.invalidateQueries({ queryKey: runKey(id) });
-        timer = setTimeout(open, Math.min(1000 * 2 ** attempts++, 12000));
+        void cache.invalidateQueries({ queryKey: key });
+        const delay = Math.min(1000 * 2 ** attempts, 12000);
+        attempts += 1;
+        timer = setTimeout(open, delay);
       };
     };
     setConnection("connecting");
