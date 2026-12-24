@@ -23,7 +23,12 @@ from research_and_analyst.database.models import (
     ResearchRun,
     User,
 )
-from research_and_analyst.workers.execution import execute_locked, snapshot_evidence
+from research_and_analyst.utils.model_loader import ResearchLimitError
+from research_and_analyst.workers.execution import (
+    execute_locked,
+    save_research_failure,
+    snapshot_evidence,
+)
 
 
 def register(client, username):
@@ -168,6 +173,40 @@ def test_cost_budget_requires_pricing_but_research_can_start_without_it(tmp_path
     sessions.kw["bind"].dispose()
 
 
+def test_config_refreshes_model_metadata_and_mode_limits_together(tmp_path):
+    config_path = tmp_path / "models.yaml"
+    settings = Settings(
+        config_path=config_path,
+        data_dir=tmp_path,
+        llm_provider="primary",
+        jwt_secret="a-local-test-key-with-more-than-32-characters",
+    )
+    base_config = (
+        "llm:\n  primary:\n    provider: openai\n    model_name: example\n"
+        "    input_usd_per_million: 0\n    output_usd_per_million: 0\n"
+    )
+    config_path.write_text(base_config, encoding="utf-8")
+    app = create_app(settings, publisher=lambda _: None)
+    with TestClient(app) as client:
+        register(client, "config-owner")
+        original = client.get("/api/v1/config").json()
+        assert original["profiles"][0]["cost_budget_supported"]
+        assert original["modes"]["quick"]["iterations"] == 1
+
+        config_path.write_text(
+            base_config.replace("model_name: example", "model_name: updated")
+            + "    fallback: alternate\n"
+            + "  alternate:\n    provider: groq\n    model_name: unpriced\n"
+            + "research_modes:\n  quick:\n    iterations: 2\n",
+            encoding="utf-8",
+        )
+        updated = client.get("/api/v1/config").json()
+        assert updated["default_profile"] == "primary"
+        assert updated["profiles"][0]["model"] == "updated"
+        assert not updated["profiles"][0]["cost_budget_supported"]
+        assert updated["modes"]["quick"]["iterations"] == 2
+
+
 def test_existing_sqlite_database_can_add_research_titles_and_profile(tmp_path):
     settings = Settings(data_dir=tmp_path)
     sessions = initialize_database(settings)
@@ -188,6 +227,7 @@ def test_existing_sqlite_database_can_add_research_titles_and_profile(tmp_path):
             "INSERT INTO research_runs (id, user_id, topic, status) VALUES ('legacy-run', 1, 'Original question', 'completed')"
         )
     reopened = initialize_database(settings)
+    initialize_database(settings)
     with reopened() as db:
         run = db.get(ResearchRun, "legacy-run")
         assert run.topic == "Original question"
@@ -262,6 +302,51 @@ def test_optional_profile_email_and_photo(tmp_path):
         assert (
             owner.patch("/api/v1/auth/me", json={"email": ""}).json()["email"] is None
         )
+    sessions.kw["bind"].dispose()
+
+
+class ProviderPermissionError(Exception):
+    status_code = 403
+
+
+@pytest.mark.parametrize(
+    ("error", "attempts", "original_status", "status", "message"),
+    [
+        (ConnectionError("private"), 1, "running", "pending", "A retry is scheduled."),
+        (ConnectionError("private"), 2, "running", "failed", "Research could not finish."),
+        (ProviderPermissionError("private"), 1, "running", "failed", "LLM provider rejected"),
+        (ResearchLimitError("Search budget exhausted"), 1, "running", "failed", "Search budget exhausted"),
+        (ValueError("private"), 1, "running", "failed", "Research could not finish."),
+        (ConnectionError("private"), 1, "cancelled", "cancelled", "Existing error"),
+    ],
+)
+def test_worker_failure_preserves_retry_rules_and_safe_messages(
+    tmp_path, error, attempts, original_status, status, message
+):
+    settings = Settings(data_dir=tmp_path, job_retries=1)
+    sessions = initialize_database(settings)
+    run_id, job_id = str(uuid4()), str(uuid4())
+    with sessions.begin() as db:
+        user = User(username="failure-owner", password="unused")
+        db.add(user)
+        db.flush()
+        db.add(
+            ResearchRun(
+                id=run_id, user_id=user.id, topic="Transit",
+                status=original_status, error="Existing error",
+            )
+        )
+        db.flush()
+        db.add(ResearchJob(
+            id=job_id, run_id=run_id, action="start", status="running", attempts=attempts
+        ))
+
+    assert save_research_failure(sessions, settings, run_id, job_id, error, None) == status
+    with sessions() as db:
+        run = db.get(ResearchRun, run_id)
+        assert run.status == db.get(ResearchJob, job_id).status == status
+        assert message in run.error
+        assert "private" not in run.error
     sessions.kw["bind"].dispose()
 
 

@@ -37,9 +37,10 @@ def _credential(value: SecretStr | None, name: str) -> str:
 class ModelLoader:
     """Resolve model profiles and build only the providers a workflow requests."""
 
-    def __init__(self, settings: Settings | None = None):
+    def __init__(self, settings: Settings | None = None, *, config: dict | None = None):
         self.settings = settings or get_settings()
-        config = read_config(self.settings.config_path)
+        if config is None:
+            config = read_config(self.settings.config_path)
         self.catalog = ModelCatalog.model_validate(config)
         self._models: dict[str, BaseChatModel] = {}
         self._lock = Lock()
@@ -410,7 +411,9 @@ def _rate_window_for(profile: ModelConfig) -> RateWindow | None:
         return None
     key = (profile.provider, profile.model_name)
     with _rate_windows_lock:
-        return _rate_windows.setdefault(key, RateWindow())
+        if key not in _rate_windows:
+            _rate_windows[key] = RateWindow()
+        return _rate_windows[key]
 
 
 def _provider_retry_delay(error: Exception) -> float | None:

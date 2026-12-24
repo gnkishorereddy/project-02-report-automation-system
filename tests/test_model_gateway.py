@@ -178,6 +178,22 @@ def test_batches_fit_the_configured_model_request_limit():
     assert not gateway.fits_payload("analyst", Findings, payload(passages))
 
 
+def test_rate_window_is_shared_only_by_paced_calls_to_the_same_model(monkeypatch):
+    from research_and_analyst.utils import model_loader
+
+    monkeypatch.setattr(model_loader, "_rate_windows", {})
+    profile = ModelConfig(provider="groq", model_name="offline", requests_per_minute=10)
+    same_model = ModelConfig(provider="groq", model_name="offline", tokens_per_minute=8000)
+    unpaced = ModelConfig(provider="groq", model_name="offline")
+    other_model = ModelConfig(provider="groq", model_name="different", requests_per_minute=10)
+
+    window = model_loader._rate_window_for(profile)
+    assert window is not None
+    assert model_loader._rate_window_for(same_model) is window
+    assert model_loader._rate_window_for(unpaced) is None
+    assert model_loader._rate_window_for(other_model) is not window
+
+
 def test_rolling_minute_token_window_waits_for_capacity(monkeypatch):
     from research_and_analyst.utils import model_loader
 

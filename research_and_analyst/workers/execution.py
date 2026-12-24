@@ -287,25 +287,28 @@ def save_research_failure(sessions, settings, run_id, job_id, exc, context):
         job = db.get(ResearchJob, job_id)
         if context:
             run.usage = context.budget.snapshot()
-        if run.status == "cancelled":
-            job.status = "cancelled"
-        elif (
-            not isinstance(exc, (ResearchLimitError, ValueError))
-            and not credential_error
-            and job.attempts <= settings.job_retries
-        ):
-            job.status, run.status = "pending", "pending"
-            run.error = "A research operation failed. A retry is scheduled."
-        else:
-            job.status, run.status = "failed", "failed"
-            if credential_error:
-                run.error = "LLM provider rejected the request (authentication or access denied). Check the API key and model permissions in .env, then restart the server and retry."
+        if run.status != "cancelled":
+            can_retry = (
+                not isinstance(exc, (ResearchLimitError, ValueError))
+                and not credential_error
+                and job.attempts <= settings.job_retries
+            )
+            if can_retry:
+                error = "A research operation failed. A retry is scheduled."
+            elif credential_error:
+                error = (
+                    "LLM provider rejected the request (authentication or access denied). "
+                    "Check the API key and model permissions in .env, then restart the server and retry."
+                )
             elif isinstance(exc, (ResearchLimitError, ModelRateLimitError)):
-                run.error = str(exc)
+                error = str(exc)
             else:
-                run.error = "Research could not finish. Check provider configuration and try again."
-        job.updated_at = datetime.now(UTC)
+                error = "Research could not finish. Check provider configuration and try again."
+            run.status = "pending" if can_retry else "failed"
+            run.error = error
         status = run.status
+        job.status = status
+        job.updated_at = datetime.now(UTC)
     return status
 
 

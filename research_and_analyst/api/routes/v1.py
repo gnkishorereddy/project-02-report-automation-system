@@ -48,6 +48,7 @@ from research_and_analyst.api.services.research_service import (
     request_revision,
     retry_research,
 )
+from research_and_analyst.config.settings import read_config
 from research_and_analyst.database.db_config import hash_password, verify_password
 from research_and_analyst.database.models import (
     EvidenceRecord,
@@ -188,7 +189,8 @@ def remove_photo(db: Database, user: ApiUser):
 def configuration(request: Request, user: ApiUser):
     """Expose available model profiles and research limits to the frontend."""
     settings = request.app.state.settings
-    loader = ModelLoader(settings)
+    config = read_config(settings.config_path)
+    loader = ModelLoader(settings, config=config)
     return {
         "profiles": [
             {
@@ -206,7 +208,10 @@ def configuration(request: Request, user: ApiUser):
             if model.structured_output
         ],
         "default_profile": settings.llm_provider,
-        "modes": {mode.value: get_limits(settings, mode).model_dump() for mode in Mode},
+        "modes": {
+            mode.value: get_limits(settings, mode, config=config).model_dump()
+            for mode in Mode
+        },
     }
 
 

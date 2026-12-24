@@ -69,6 +69,16 @@ test("real login, configuration, approval, evidence and final download", async (
   await page.reload();
   await expect(page.getByLabel("Scope")).toHaveValue("Focus the plan on city buses");
   await page.getByLabel("Scope").fill("Municipal bus service only");
+  const analyst = page.locator(".approval-panel details").first();
+  await expect(analyst.locator("summary")).toHaveText("West");
+  await analyst.locator("summary").click();
+  await analyst.getByLabel("Role", { exact: true }).fill(" ");
+  await page.getByRole("button", { name: "Approve plan" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Each analyst needs a role" })).toBeVisible();
+  await analyst.getByLabel("Role", { exact: true }).fill("West");
+  await analyst.getByLabel("Assigned questions").fill("  Compare West buses  \n\n  Compare West routes  ");
+  const feedbackRequest = page.waitForRequest((request) =>
+    request.url().endsWith("/feedback") && request.method() === "POST");
   let interrupted = false;
   await page.route("**/events", (route) => {
     if (interrupted) return route.continue();
@@ -76,6 +86,9 @@ test("real login, configuration, approval, evidence and final download", async (
     return route.abort();
   });
   await page.getByRole("button", { name: "Approve plan" }).click();
+  const submitted = (await feedbackRequest).postDataJSON();
+  expect(submitted.analysts[0].questions).toEqual(["Compare West buses", "Compare West routes"]);
+  expect(submitted.plan.scope).toBe("Municipal bus service only");
   await expect(page.getByRole("heading", { name: "Compare public transit" })).toBeVisible();
   await expect(page.getByText("Report ready", { exact: true }).first()).toBeVisible();
   expect(interrupted).toBe(true);

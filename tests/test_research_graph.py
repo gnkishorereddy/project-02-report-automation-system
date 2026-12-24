@@ -9,7 +9,11 @@ from research_and_analyst.config.settings import ModelConfig
 from research_and_analyst.research.evidence import make_source
 from research_and_analyst.schemas.research import Limits
 from research_and_analyst.utils.model_loader import Budget, ResearchLimitError
-from research_and_analyst.workflows.deep_research import aggregate, build_research_graph
+from research_and_analyst.workflows.deep_research import (
+    aggregate,
+    build_research_graph,
+    write_report,
+)
 from research_and_analyst.workflows.state import ResearchContext
 
 
@@ -219,6 +223,47 @@ def test_parallel_research_refines_queries_and_grounded_reports():
     assert "fabricated" not in result["final_report"]
     assert "https://transport.gov/" in result["final_report"]
     assert result["evaluation"]["needs_review"] is False
+
+
+def test_writer_merges_sections_in_order_and_rejects_claims_from_other_batches(monkeypatch):
+    class BatchWriter:
+        def fits_payload(self, role, schema, payload):
+            return len(payload["claims"]) == 1
+
+        def ask(self, role, schema, payload, budget):
+            claim_id = payload["claims"][0]["id"]
+            return schema.model_validate(
+                {
+                    "title": "First report" if claim_id == "A" else "Second report",
+                    "sections": [
+                        {
+                            "title": "Routes" if claim_id == "A" else "routes",
+                            "claim_ids": ["B", claim_id, claim_id, "unknown"],
+                        },
+                        {"title": "Empty", "claim_ids": ["unknown"]},
+                    ],
+                }
+            )
+
+    state = {
+        "topic": "Transit",
+        "plan": {"objective": "Compare public buses"},
+        "claims": [{"id": key, "statement": key} for key in ("A", "B")],
+        "reviews": [{"claim_id": key, "status": "supported"} for key in ("A", "B")],
+    }
+    expected = {
+        "title": "First report",
+        "sections": [{"title": "Routes", "claim_ids": ["A", "B"]}],
+    }
+
+    def render(report_state, outline):
+        assert report_state is state
+        assert outline.model_dump() == expected
+        return "rendered report"
+
+    monkeypatch.setattr("research_and_analyst.workflows.deep_research.render_report", render)
+    runtime = SimpleNamespace(context=SimpleNamespace(model=BatchWriter(), budget=Budget(limits())))
+    assert write_report(state, runtime)["final_report"] == "rendered report"
 
 
 def test_small_context_batches_preserve_claims_and_cross_publisher_citations():

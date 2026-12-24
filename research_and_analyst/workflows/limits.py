@@ -41,9 +41,9 @@ MODE_LIMITS = {
 }
 
 
-def get_limits(settings: Settings, mode: Mode) -> Limits:
+def get_limits(settings: Settings, mode: Mode, *, config: dict | None = None) -> Limits:
     """Return validated limits for a research mode, including configured overrides."""
-    overrides = (
-        read_config(settings.config_path).get("research_modes", {}).get(mode.value, {})
-    )
+    if config is None:
+        config = read_config(settings.config_path)
+    overrides = config.get("research_modes", {}).get(mode.value, {})
     return Limits.model_validate(MODE_LIMITS[mode].model_dump() | overrides)

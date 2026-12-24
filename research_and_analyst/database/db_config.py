@@ -44,35 +44,23 @@ def initialize_database(settings: Settings):
     sessions = session_factory(settings.sqlite_url())
     with sessions.kw["bind"].begin() as connection:
         Base.metadata.create_all(connection)
-        # Existing SQLite databases predate editable research titles.
-        if "title" not in {
-            column["name"]
-            for column in inspect(connection).get_columns("research_runs")
-        }:
-            connection.exec_driver_sql(
-                "ALTER TABLE research_runs ADD COLUMN title VARCHAR(300)"
-            )
-        user_columns = {
-            column["name"] for column in inspect(connection).get_columns("users")
+        # Apply only the fixed column additions used by older installations.
+        legacy_columns = {
+            "research_runs": {"title": "VARCHAR(300)"},
+            "users": {"email": "VARCHAR(254)", "photo": "TEXT"},
+            "report_versions": {
+                "approved_at": "DATETIME",
+                "evaluation_approved_at": "DATETIME",
+            },
         }
-        if "email" not in user_columns:
-            connection.exec_driver_sql(
-                "ALTER TABLE users ADD COLUMN email VARCHAR(254)"
-            )
-        if "photo" not in user_columns:
-            connection.exec_driver_sql("ALTER TABLE users ADD COLUMN photo TEXT")
-        report_columns = {
-            column["name"]
-            for column in inspect(connection).get_columns("report_versions")
-        }
-        if "approved_at" not in report_columns:
-            connection.exec_driver_sql(
-                "ALTER TABLE report_versions ADD COLUMN approved_at DATETIME"
-            )
-        if "evaluation_approved_at" not in report_columns:
-            connection.exec_driver_sql(
-                "ALTER TABLE report_versions ADD COLUMN evaluation_approved_at DATETIME"
-            )
+        schema = inspect(connection)
+        for table, additions in legacy_columns.items():
+            existing = {column["name"] for column in schema.get_columns(table)}
+            for column, sql_type in additions.items():
+                if column not in existing:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"
+                    )
     return sessions
 
 

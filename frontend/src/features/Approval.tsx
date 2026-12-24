@@ -24,15 +24,31 @@ export function Approval({ approval, busy, limits, submit, onEvidence }: {
   const [error, setError] = useState("");
   const update = (index: number, values: Partial<Analyst>) => setAnalysts((current) => current.map((analyst, position) => position === index ? { ...analyst, ...values } : analyst));
   function approve(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setError("");
-    if (plan && (!analysts.length || analysts.some((analyst) => ![analyst.role, analyst.expertise, analyst.objective].every((value) => value.trim()) || !analyst.questions.some((value) => value.trim())))) {
+    event.preventDefault();
+    setError("");
+
+    const normalizedAnalysts = analysts.map(({ role, expertise, objective, questions }) => ({
+      role,
+      expertise,
+      objective,
+      questions: questions.map((question) => question.trim()).filter(Boolean),
+    }));
+    if (plan && (
+      !normalizedAnalysts.length || normalizedAnalysts.some((analyst) =>
+        !analyst.role.trim() || !analyst.expertise.trim() ||
+        !analyst.objective.trim() || !analyst.questions.length)
+    )) {
       setError("Each analyst needs a role, expertise, an objective, and at least one research question.");
       return;
     }
-    const body = approval.stage === "plan" ? {
-      ...(JSON.stringify(plan) !== JSON.stringify(approval.plan) ? { plan } : {}),
-      ...(JSON.stringify(analysts) !== JSON.stringify(approval.analysts) ? { analysts: analysts.map(({ role, expertise, objective, questions }) => ({ role, expertise, objective, questions: questions.map((item) => item.trim()).filter(Boolean) })) } : {}),
-    } : {};
+
+    const body: { plan?: Plan | null; analysts?: Analyst[] } = {};
+    if (approval.stage === "plan") {
+      if (JSON.stringify(plan) !== JSON.stringify(approval.plan)) body.plan = plan;
+      if (JSON.stringify(analysts) !== JSON.stringify(approval.analysts)) {
+        body.analysts = normalizedAnalysts;
+      }
+    }
     submit({ ...body, action: "approve", feedback });
   }
   return <section className="panel approval-panel">

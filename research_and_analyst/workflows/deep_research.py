@@ -474,7 +474,7 @@ def write_report(state: ResearchState, runtime: Runtime[ResearchContext]):
         }
 
     title = state["topic"]
-    sections = {}
+    sections: dict[str, tuple[str, dict[str, None]]] = {}
     for group in token_batches(
         claims,
         lambda group: ctx.model.fits_payload("writer", ReportOutline, payload(group)),
@@ -485,19 +485,16 @@ def write_report(state: ResearchState, runtime: Runtime[ResearchContext]):
         allowed = {claim["id"] for claim in group}
         for section in fragment.sections:
             key = section.title.casefold().strip()
-            existing = sections.setdefault(
-                key, {"title": section.title, "claim_ids": []}
-            )
-            existing["claim_ids"] = list(
-                dict.fromkeys(
-                    existing["claim_ids"]
-                    + [cid for cid in section.claim_ids if cid in allowed]
-                )
-            )[:20]
+            _, claim_ids = sections.setdefault(key, (section.title, {}))
+            for claim_id in section.claim_ids:
+                if len(claim_ids) >= 20:
+                    break
+                if claim_id in allowed:
+                    claim_ids[claim_id] = None
     combined_sections = [
-        ReportSection.model_validate(section)
-        for section in sections.values()
-        if section["claim_ids"]
+        ReportSection(title=section_title, claim_ids=list(claim_ids))
+        for section_title, claim_ids in sections.values()
+        if claim_ids
     ][:10]
     outline = (
         ReportOutline(title=title, sections=combined_sections)
